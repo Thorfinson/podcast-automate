@@ -22,7 +22,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $ProjectDir 'project.yaml'))) {
 # Python and the TTS packages stay separate from Lemonade and the controller.
 if (-not (Test-Path -LiteralPath $ttsPython)) {
     if (-not (Test-Path -LiteralPath $uv)) {
-        & $controllerPython -m pip install 'uv==0.12.13'
+        & $controllerPython -m pip install 'uv==0.14.0'
         if ($LASTEXITCODE -ne 0) { throw 'uv installation failed.' }
     }
     $env:UV_PYTHON_INSTALL_DIR = Join-Path $projectRoot 'tools\python'

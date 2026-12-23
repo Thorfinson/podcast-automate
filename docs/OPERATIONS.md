@@ -96,7 +96,7 @@ Qwen can name the Python of its Qwen environment with `--tts-python` (`.\.venv-t
 
 ### FFmpeg
 
-FFmpeg and ffprobe assemble the audio. `scripts/setup-ffmpeg.ps1` installs the project-local Windows x64 build 9.0.1
+FFmpeg and ffprobe assemble the audio. `scripts/setup-ffmpeg.ps1` installs the project-local Windows x64 build 9.1
 (gyan.dev's build, from its GitHub mirror `GyanD/codexffmpeg`; why: D-120) and checks its SHA-256. Windows 11 runs no
 script under its default execution policy, so the call allows this one script for this one process
 (`-ExecutionPolicy Bypass`, as the header of both `.ps1` scripts says); the policy itself stays as it is:
@@ -583,7 +583,8 @@ program paths such as `runtime.codex_executable` where needed.
    .\.venv\Scripts\python.exe -m pip install -e .
    ```
 
-   On macOS and Linux, `sh scripts/setup.sh` does the same.
+   On macOS and Linux, `sh scripts/setup.sh` does the same. If the update named a newer FFmpeg build, run
+   `scripts/setup-ffmpeg.ps1` once more ([FFmpeg](#ffmpeg)); the older build keeps working until then.
 3. Restart the Studio: a running server and its scheduler keep the code they started with, and reloading the browser
    page is not enough. When the Studio notices new code it shows "The Studio has new code" („Das Studio hat neuen Code“) with
    **Restart as soon as nothing is running** („Neu starten, sobald nichts läuft“); see
