@@ -6,8 +6,8 @@
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 on an older .NET may offer only TLS 1.0/1.1, which GitHub refuses.
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-$ffmpegVersion = '9.0.1'
-$archiveSha256 = 'fec81ae03971d9dd4be3ebe02e263bd2ec1d789483f931bdba5f5715e65da2e9'
+$ffmpegVersion = '9.1'
+$archiveSha256 = 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd'
 $downloadUrl = "https://github.com/GyanD/codexffmpeg/releases/download/$ffmpegVersion/ffmpeg-$ffmpegVersion-essentials_build.zip"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $installRoot = [System.IO.Path]::GetFullPath((Join-Path $projectRoot 'tools\ffmpeg'))

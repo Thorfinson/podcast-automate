@@ -642,6 +642,8 @@ PDF_LIMITS = {
     "encrypted": ("PDF ist verschlüsselt und kann nicht als Text eingelesen werden.", "source_unreadable"),
     "too_many_pages": ("PDF hat mehr als 300 Seiten und wird nicht eingelesen.", "source_too_large"),
     "text_too_large": ("PDF-Text überschreitet die Importgrenze von 1 MiB.", "source_too_large"),
+    "too_much_memory": ("PDF braucht beim Einlesen mehr als 2 GB Arbeitsspeicher und wird nicht eingelesen.",
+                        "source_too_large"),
 }
 # The same limits of pdf_text's book mode (a provided work, a primary work, an open-access book).
 BOOK_PDF_LIMITS = {**PDF_LIMITS,
