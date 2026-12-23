@@ -23,7 +23,7 @@ Why a rule exists is in [DECISIONS](docs/DECISIONS.md).
 
 ### Changed
 
-- 2026-12-23 · Dependencies updated: `pypdf` 7.4.2 is now the minimum, with limits against crafted PDFs and fewer words broken apart in newly read PDFs, so run `pip install -e .` after the update (D-289); the Windows setup installs FFmpeg 9.1.
+- 2026-12-23 · Dependencies updated: `pypdf` 7.4.2 is now the minimum, with a dozen security fixes and fewer words broken apart in newly read PDFs, so run `pip install -e .` after the update (D-289); the Windows setup installs FFmpeg 9.1.
 - 2026-12-23 · For contributors: Ruff 0.17.8, `build` 1.6.1, `twine` 7.0.0, `uv` 0.14.0 for the Qwen setup, and the newest `setup-node` and `upload-pages-artifact` actions.
 - 2026-12-23 · Projects created with `pla init` choose the subscription automatically, for research too (D-256).
 - 2026-12-23 · On your own Anthropic key, a story session starts only with at least 16 USD left of the money limit, and no call gets more than the limit has left (D-251, D-252).
@@ -47,6 +47,7 @@ Why a rule exists is in [DECISIONS](docs/DECISIONS.md).
 
 ### Fixed
 
+- 2026-12-24 · Security: a crafted PDF can no longer fill the computer's memory; its reader ends at 2 GB, and the PDF counts as too large (D-289).
 - 2026-12-23 · Audio: after a revision, a spoken form that was set for the old sentence is no longer spoken in place of the new one; the card shows it for checking (D-246).
 - 2026-12-23 · Audio: an approval on the episode's card always speaks the expression shown there; "assemble again with music" keeps the recorded one (D-247).
 - 2026-12-23 · Audio: a passage the speech service returns without audio is asked for once more, then named with the service's reason; cut transfers are retried (D-248).

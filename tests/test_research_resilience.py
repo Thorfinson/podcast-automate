@@ -37,7 +37,7 @@ from podcast_automate.run_budget import (accepted_gaps, approve_criterion_gap, a
                                         residual_finish,
                                         criterion_gaps, dispute_decisions, effective_limits,
                                          retry_requests)
-from podcast_automate.sources import download, extract, import_failure, public_url
+from podcast_automate.sources import download, extract, import_failure, pdf_failure, public_url
 from podcast_automate.storage import digest, init_project, read_yaml, write_json, write_yaml
 from podcast_automate.studio import make_server, read_json
 from podcast_automate.studio_progress import disputed_objection, disputed_objections, research_progress
@@ -912,6 +912,24 @@ class SourceIsolationTests(unittest.TestCase):
             extract(buffer.getvalue(), "application/pdf", "locked.pdf")
         self.assertEqual(caught.exception.code, "source_unreadable")
         self.assertEqual(caught.exception.details, {"pdf_reason": "encrypted"})
+
+    def test_a_pdf_that_takes_too_much_memory_ends_its_reader_by_name(self):
+        """The real child process stops itself at its memory limit; a small crafted PDF took gigabytes (D-289)."""
+        from pypdf import PdfWriter
+        writer = PdfWriter()
+        writer.add_blank_page(width=200, height=200)
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        start = "import sys; from podcast_automate import pdf_text; {}sys.exit(pdf_text.main())"
+        for lowered, code in (("", 0), ("pdf_text.MAX_MEMORY = 1; ", 2)):
+            with self.subTest(limit=lowered):
+                child = subprocess.run([sys.executable, "-c", start.format(lowered)], input=buffer.getvalue(),
+                                       capture_output=True, timeout=60)
+                self.assertEqual(child.returncode, code, child.stderr)
+        for book in (False, True):
+            refused = pdf_failure(child.stdout, book=book)
+            self.assertEqual((refused.code, refused.details), ("source_too_large", {"pdf_reason": "too_much_memory"}))
+            self.assertIn("2 GB", str(refused))
 
     def test_http_failures_report_their_status_code(self):
         with patch("podcast_automate.sources.public_url", side_effect=lambda url: url),                 patch("podcast_automate.sources.urllib.request.build_opener") as build:

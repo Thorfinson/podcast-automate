@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import sys
+import threading
+import time
 
 MAX_PAGES = 300
 MAX_TEXT = 1_000_000
@@ -17,6 +20,10 @@ MAX_TEXT = 1_000_000
 # (sources.book_candidate); ``--book`` on the command line.
 BOOK_PAGES = 2000
 BOOK_TEXT = 6_000_000
+# The memory this process may use. pypdf keeps every stream it decodes, so a crafted PDF of 54 KB took 3 GB, and more
+# pages take more (CVE-2026-156183, open in pypdf 7.4.2, 2026-12-24). The largest real PDFs measured stayed below 300 MB.
+MAX_MEMORY = 2 * 1024**3
+MEMORY_PAUSE = 0.05
 
 
 class UnreadablePdf(ValueError):
@@ -84,7 +91,28 @@ def emit(payload: dict) -> None:
     sys.stdout.buffer.write(json.dumps(payload, ensure_ascii=True).encode("ascii"))
 
 
+def limit_memory() -> None:
+    """End this process with a named limit once it uses more than MAX_MEMORY. The process watches itself: seen from
+    the worker, the Python of a virtual environment on Windows is only a launcher, whose memory says nothing."""
+    import psutil
+
+    process = psutil.Process()
+
+    def watch():
+        while True:
+            memory = process.memory_info()
+            # Windows: the private memory asked for (vms there); elsewhere vms counts address space, so the resident one.
+            if (memory.vms if os.name == "nt" else memory.rss) > MAX_MEMORY:
+                emit({"error": UnreadablePdf.__name__, "reason": "too_much_memory"})
+                sys.stdout.buffer.flush()
+                os._exit(2)
+            time.sleep(MEMORY_PAUSE)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def main() -> int:
+    limit_memory()
     raw = sys.stdin.buffer.read()
     try:
         result = extract_pdf(raw, book="--book" in sys.argv[1:])

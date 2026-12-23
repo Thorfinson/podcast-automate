@@ -43,7 +43,7 @@ classifiers = [
     "Topic :: Education",
 ]
 # pypdf's crypto extra (cryptography) opens AES-locked PDFs; without it only RC4-locked ones opened (2026-11-14 review).
-# Its lower bound is a security floor: 7.x limits the memory and work a crafted PDF can cost (D-289).
+# Its lower bound moves with its security releases (D-289).
 dependencies = ["pydantic>=2.7,<3", "PyYAML>=6,<7", "pypdf[fonts,crypto]>=7.4.2,<8", "psutil>=7,<8", "keyring>=25.7,<26",
                 "truststore>=0.10,<1"]
 
