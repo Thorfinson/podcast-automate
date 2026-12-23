@@ -25,8 +25,10 @@
   </aside>
   <div class="workspace">
     <header id="topbar" class="topbar" hidden>
-      <div id="job-bar" class="job-bar" role="status" aria-live="polite" hidden></div>
+      <div id="job-bar" class="job-bar" hidden></div>
     </header>
+    <!-- What a screen reader is told of the job: its state when it changes (announceJob), not every count of the strip. -->
+    <p id="job-say" class="sr-only" role="status" aria-live="polite"></p>
     <main id="main" tabindex="-1">
       <h2 id="project-title" class="sr-only" data-i18n="project.new_title">Neues Podcast-Projekt</h2>
       <div id="key-note" class="note key-note" role="status" hidden></div>

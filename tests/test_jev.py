@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 
 from podcast_automate.errors import AppError
 from podcast_automate.jev import (DECISIONS_ENDPOINT, JEV_HITS, JEV_MODEL, JevClient, SectionRefused,
-                                  candidate_sections, scan)
+                                  candidate_sections, known_answers, scan)
 from podcast_automate.research_gap_probe import probe, settle
 from tests.test_gap_probe import BIAS_GAP, F13_GAP, V3_BIAS_RULE, index
 
@@ -239,6 +239,42 @@ class ScanTests(unittest.TestCase):
         _, summary = scan(resumed, self.corpus, gaps, self.cache)
         self.assertEqual((len(resumed.requests), summary["new_requests"], summary["requests"]), (2, 2, 4))
         self.assertAlmostEqual(summary["cost_usd"], 0.0004)
+
+    def test_a_line_a_hard_stop_cut_off_is_asked_again_and_does_not_end_the_run(self):
+        """2026-12-23 review: a worker killed while it wrote an answer left half a line, and every resume of the run
+        stopped on it."""
+        gaps = {"gap_f13": F13_GAP}
+        found, whole = scan(Fake({("decrease the bias term", F13_GAP): 0.83}), self.corpus, gaps, self.cache)
+        self.assertEqual(whole["requests"], 2)
+        lines = self.cache.read_text(encoding="utf-8").splitlines()
+        cut = next(line for line in lines if "sec_002" in line)
+        kept = next(line for line in lines if line != cut)
+        self.cache.write_bytes((kept + "\n" + cut[:len(cut) // 2]).encode())
+        client = Fake({("decrease the bias term", F13_GAP): 0.83})
+        again, summary = scan(client, self.corpus, gaps, self.cache)
+        self.assertEqual((again, len(client.requests), summary["requests"]), (found, 1, 2))
+        self.assertEqual(json.loads(self.cache.read_text(encoding="utf-8").splitlines()[-1])["reference"], "src_v3#sec_002",
+                         "the new answer has a line of its own")
+        resumed = Fake({})
+        scan(resumed, self.corpus, gaps, self.cache)
+        self.assertEqual(resumed.requests, [])
+
+    def test_the_answers_of_another_run_of_the_research_are_not_paid_for_again(self):
+        """2026-12-23 review: 73 scans of four researches had asked the same questions about the same sections, for
+        43.4 USD, one scan per script run."""
+        gaps = {"gap_f13": F13_GAP, "gap_other": "another missing thing"}
+        found, first = scan(Fake({("decrease the bias term", F13_GAP): 0.83}), self.corpus, gaps, self.cache)
+        cache = self.cache.with_name("later.jsonl")
+        client = Fake({})
+        again, summary = scan(client, self.corpus, {**gaps, "gap_new": "a gap only this run asks about"}, cache,
+                              known=known_answers([self.cache], {"src_v3"}))
+        self.assertEqual({gap: again[gap] for gap in gaps}, found)
+        self.assertEqual(client.requests, [["g0"], ["g0"]], "only the new gap is asked")
+        self.assertEqual((summary["requests"], summary["reused_answers"]), (2, 4))
+        self.assertAlmostEqual(summary["cost_usd"], 0.0002, msg="what another run paid is not this run's money")
+        self.assertEqual(first["requests"], 2)
+        # A source the research does not hold (a supplement of that run) may read otherwise here, so it is asked.
+        self.assertEqual(known_answers([self.cache], {"src_other"}), ({}, set()))
 
     def test_a_scan_whose_requests_are_all_refused_stops_instead_of_leaving_every_section_out(self):
         """Review of 2026-11-14: a refusal of every request (a setting at OpenRouter, not one section's text) left every

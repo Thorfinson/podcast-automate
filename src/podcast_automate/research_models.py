@@ -164,8 +164,14 @@ class ResearchDossier(LaterFields):
     # they stay out of the schema the composing calls see and their saved receipts keep their signatures.
     assembled: SkipJsonSchema[bool] = False
     answers: SkipJsonSchema[list[AnswerDigest]] = Field(default_factory=list)
+    # What the review of an answer named as not covered by the cited passages, per finding id: the finding passed as
+    # partially supported and keeps its words, so whoever retells it has to know the clause (review 2026-12-23: 552 of
+    # 1,179 findings of four finished runs, and the script never learned one). On the dossier, not on ``Finding``, which
+    # is part of the schemas of saved calls. A dossier assembled before has none; research_quality.partly_supported
+    # reads those of a finished run from its source review.
+    unsupported_clauses: SkipJsonSchema[dict[Identifier, list[NonEmpty]]] = Field(default_factory=dict)
 
-    LATER = {"assembled": False, "answers": []}
+    LATER = {"assembled": False, "answers": [], "unsupported_clauses": {}}
 
     @model_validator(mode="after")
     def bounded_findings(self):

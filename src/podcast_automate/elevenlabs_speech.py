@@ -38,6 +38,8 @@ from .openrouter import NoRedirect, refusal_reason
 from .qwen_worker import spoken_settings
 from .speech import (DEFAULT_STYLES, ELEVENLABS_MODEL, ELEVENLABS_MODELS, ELEVENLABS_PROVIDER, VOICE_ID, cached_audio,
                      evict, recorded_pcm, take_defect, throttle, wait_for_throttle)
+from .speech_takes import (USAGE_FILE, NoAudio, SpeechUsage, checked_take, in_passage, said_instead, turn_defect,
+                           whole_answer)
 from .storage import digest, file_hash, inside, write_json
 
 ELEVENLABS_ENDPOINT = "https://api.elevenlabs.io/v1/text-to-dialogue/with-timestamps"
@@ -65,6 +67,8 @@ TAGS = {"<short pause>": "[short pause]", "<long pause>": "[long pause]", "<brea
         "<exhales>": "[exhales]", "<sigh>": "[sighs]", "<phew>": "[relieved sigh]", "<laugh>": "[laughs]",
         "<chuckle>": "[chuckles]", "<giggle>": "[giggles]", "<gasp>": "[gasps]", "<tsk>": "[tsks]",
         "<throat-clearing>": "[clears throat]"}
+ELLIPSIS = re.compile(r"\[\s*(?:…|\.{2,})\s*\]")
+ROUND_BRACKETS = str.maketrans("[]", "()")
 
 
 def shared_throttle(root):
@@ -74,7 +78,10 @@ def shared_throttle(root):
 
 
 def eleven_text(text):
-    """A reading in ElevenLabs' words: each Gemini tag as its counterpart, an unknown one dropped."""
+    """A reading in ElevenLabs' words: each Gemini tag as its counterpart, an unknown one dropped. Square brackets of
+    the script itself („[sic]“, „[…]“) become round ones or an ellipsis: ElevenLabs performs what stands in square
+    brackets instead of saying it. The cache key keeps the script's own text."""
+    text = ELLIPSIS.sub("…", text).translate(ROUND_BRACKETS)
     return " ".join(TAG.sub(lambda match: " " + TAGS.get(match.group(0), "") + " ", text).split())
 
 
@@ -181,6 +188,7 @@ class ElevenLabsSpeech:
         self.timeout = timeout
         self.model = model
         self.throttle_file = throttle_file
+        self.usage = SpeechUsage()
 
     def require_key(self):
         if not self._key.get_secret_value():
@@ -215,13 +223,12 @@ class ElevenLabsSpeech:
         self.require_key()
         started = time.monotonic()
         body = request_body(turns, voices, self.model, language, context)
-        pcm, record = self.request(body, cache)
-        if defect := take_defect(pcm, heard):
-            pcm, record = self.request(body, cache)
-            if again := take_defect(pcm, heard):
-                raise AppError(f"ElevenLabs lieferte zweimal eine unplausible Aufnahme. Zuerst: {defect} Dann: {again} "
-                               "Fertige Abschnitte bleiben gespeichert; Fortsetzen nimmt diesen Abschnitt neu auf.",
-                               code="invalid_speech", status="blocked")
+        # A new take is checked turn by turn too; a cached one (above) only as a whole, so no paid take is dropped by
+        # a check it was not made under.
+        pcm, record = checked_take(
+            lambda: self.request(body, cache),
+            lambda pcm, record: take_defect(pcm, heard) or turn_defect(record["voice_segments"], turns), self.usage,
+            "ElevenLabs", "Fertige Abschnitte bleiben gespeichert; Fortsetzen nimmt diesen Abschnitt neu auf.")
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=cache) as temporary:
             wav = Path(temporary) / "audio.wav"
@@ -265,8 +272,9 @@ class ElevenLabsSpeech:
             wait_for_throttle(cache, path=self.throttle_file)
             try:
                 with build_opener(NoRedirect()).open(request, timeout=self.timeout) as response:
-                    raw = response.read(RESPONSE_LIMIT + 1)
                     headers = {key.lower(): value for key, value in response.headers.items()}
+                    self.usage.answered(sum(len(item["text"]) for item in body["inputs"]), headers.get("character-cost"))
+                    raw = whole_answer(response.read(RESPONSE_LIMIT + 1), response.headers, RESPONSE_LIMIT)
                 break
             except HTTPError as exc:
                 try:
@@ -296,11 +304,13 @@ class ElevenLabsSpeech:
             raise AppError("Unerwartete Antwort von ElevenLabs statt Audio.", code="invalid_audio", status="blocked")
         try:
             data = json.loads(raw)
+            if isinstance(data, dict) and not data.get("audio_base64"):
+                raise NoAudio("ElevenLabs lieferte keine Audiodaten.", refusal_reason(said_instead(data), (secret,)))
             pcm = base64.b64decode(data["audio_base64"], validate=True)
         except (ValueError, UnicodeDecodeError, KeyError, TypeError):
             raise AppError("ElevenLabs lieferte keine lesbare Antwort.", code="invalid_audio", status="blocked") from None
         if not pcm or len(pcm) % 2 or not any(pcm):
-            raise AppError("ElevenLabs lieferte leeres oder ungültiges Audio.", code="invalid_audio", status="blocked")
+            raise NoAudio("ElevenLabs lieferte leeres oder ungültiges Audio.")
         record = {"credits": headers.get("character-cost"), "request_id": headers.get("request-id"),
                   "voice_segments": data.get("voice_segments") if isinstance(data.get("voice_segments"), list) else []}
         return pcm, record
@@ -406,6 +416,7 @@ def run_elevenlabs_tts(config, script, root, work, choice, api_key=None, *, tabl
     has the form of a Google recording's, so the montage treats both alike (google_speech.passage_units)."""
     engine = engine or ElevenLabsSpeech(api_key, timeout=config.runtime.tts_timeout_seconds, model=choice.model,
                                         throttle_file=shared_throttle(root))
+    engine.usage = SpeechUsage(work / USAGE_FILE)
     spoken = heard_texts(script, table, overrides, expression)
     styles = choice.spoken_styles(config.language)
     passages = plan(script)
@@ -418,11 +429,7 @@ def run_elevenlabs_tts(config, script, root, work, choice, api_key=None, *, tabl
         try:
             path = engine.synthesize(segments, spoken, choice.voices, config.language, root / CACHE, styles, context)
         except AppError as exc:
-            if exc.code != "invalid_speech":
-                raise
-            span = segments[0].segment_id + (f" bis {segments[-1].segment_id}" if len(segments) > 1 else "")
-            raise AppError(f"Abschnitt {span}: {exc}", code=exc.code, status=exc.status,
-                           details={**exc.details, "segment_ids": [s.segment_id for s in segments]}) from exc
+            raise in_passage(exc, [segment.segment_id for segment in segments]) from exc
         paths.append(path)
         rows.append({"passage": number + 1, "segment_ids": [segment.segment_id for segment in segments],
                      "path": path.relative_to(root / "cache/audio").as_posix(), "sha256": file_hash(path),

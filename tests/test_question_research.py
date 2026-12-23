@@ -1037,9 +1037,11 @@ class QuestionResearchTests(unittest.TestCase):
         self.assertEqual([entry["key"] for entry in row["advice_history"]], ["0.0"])
         self.assertEqual(row["advice"]["key"], "0.1")
 
-    def test_a_revalidated_answer_sends_its_whole_chain_back_and_may_return_unchanged(self):
+    def test_a_revalidated_answer_may_return_unchanged_and_its_chain_follows_only_a_changed_one(self):
         """2026-10-02: a resume revalidated a stale task B but left C, which builds on B, verified against B's old
-        answer; and the revalidated B was told its unchanged correct answer had "already failed independent review"."""
+        answer; and the revalidated B was told its unchanged correct answer had "already failed independent review".
+        Review 2026-12-23: C was then answered and reviewed again even when B came back unchanged; it follows B's
+        answer now, in both directions."""
         def chain(prompt, schema, payload, kwargs):
             if schema is QuestionPlan:
                 return QuestionPlan(tasks=[task_value("task_a"), dict(task_value("task_b", "mechanism"), depends_on=["task_a"]),
@@ -1057,7 +1059,7 @@ class QuestionResearchTests(unittest.TestCase):
         resumed.initialise(self.discovery, self.index, None, ())
         rows = resumed.state["tasks"]
         self.assertEqual({tid: (row["status"], row.get("dependency_revision", 0)) for tid, row in rows.items()},
-                         {"task_a": ("verified", 0), "task_b": ("researching", 1), "task_c": ("researching", 1)})
+                         {"task_a": ("verified", 0), "task_b": ("researching", 1), "task_c": ("verified", 0)})
         self.assertEqual((rows["task_b"]["resubmit"], rows["task_b"]["answer_locked"], rows["task_b"]["revise_only"],
                           rows["task_b"]["lock"]), (digest(answer_b), False, False, None))
         # The completed round's receipts answered the old answers: a new audit round of its own.
@@ -1067,12 +1069,29 @@ class QuestionResearchTests(unittest.TestCase):
         engine.run(self.discovery, self.index)
         self.assertEqual(engine.state["phase"], "completed")
         self.assertEqual([row["status"] for row in engine.state["tasks"].values()], ["verified"] * 3)
-        # Each is answered once more, unchanged, and passes its review.
+        # B is answered once more, unchanged, and passes its review; C rests on that answer already.
         new = [schema for schema, _ in self.calls[count:] if schema in (ResearchDecision, AnswerReview)]
-        self.assertEqual(new, [ResearchDecision, AnswerReview] * 2)
+        self.assertEqual(new, [ResearchDecision, AnswerReview])
         self.assertEqual(engine.state["tasks"]["task_b"]["answer"], answer_b)
-        self.assertEqual(engine.state["tasks"]["task_c"]["verification"]["prerequisite_hashes"],
-                         {"task_b": digest(engine.state["tasks"]["task_b"]["answer"])})
+        self.assertEqual(engine.state["tasks"]["task_c"]["verification"]["prerequisite_hashes"], {"task_b": digest(answer_b)})
+        # B answers otherwise this time: C is checked against the new answer, in the same run.
+        state = read_value(path)
+        state["tasks"]["task_b"]["verification"]["prerequisite_hashes"] = {"task_a": "0" * 64}
+        save_value(path, state)
+
+        def reworded(prompt, schema, payload, kwargs):
+            if schema is ResearchDecision and payload["task"]["id"] == "task_b":
+                answer = answer_for(self.ref)
+                answer.summary += " Put more precisely."
+                return decision("answer", answer=answer)
+        self.hook = reworded
+        engine = self.engine()
+        engine.run(self.discovery, self.index)
+        rows = engine.state["tasks"]
+        self.assertEqual((engine.state["phase"], rows["task_c"]["status"], rows["task_c"]["revalidations"]),
+                         ("completed", "verified", 1))
+        self.assertNotEqual(rows["task_b"]["answer"], answer_b)
+        self.assertEqual(rows["task_c"]["verification"]["prerequisite_hashes"], {"task_b": digest(rows["task_b"]["answer"])})
 
     def test_a_tightened_rule_sends_a_stored_verified_answer_back_instead_of_stopping_the_resume(self):
         # 2026-10-02: a stored verified answer that a later, stricter check failed stopped every resume for good.
@@ -1101,7 +1120,7 @@ class QuestionResearchTests(unittest.TestCase):
             return dossier, review, {**report, "passed": len(audits) > 1}
 
         def reopen(dossier, review, report):
-            # As invalidate_dependents did beside a question noted after its reworks: a revalidation, nothing reopened.
+            # A question left open beside a routing that reopened nothing.
             revalidate(engine.state["tasks"]["task_definition"])
             engine.state.update(audit_round=engine.state["audit_round"] + 1, phase="questions")
             return [], []
@@ -1921,6 +1940,91 @@ class QuestionResearchTests(unittest.TestCase):
         self.assertEqual(engine.state["provided_works"][row["id"]]["source_id"], source.id)
         self.assertEqual(engine.adopt_provided_works(), [], "each work is read once")
 
+    def blocked_pair(self):
+        """A finished run whose two questions are set back to a block for missing evidence, and its engine."""
+        self.hook = lambda prompt, schema, payload, kwargs: (
+            QuestionPlan(tasks=[task_value("task_a"), task_value("task_b")]) if schema is QuestionPlan else None)
+        engine = self.engine()
+        engine.run(self.discovery, self.index)
+        for row in engine.state["tasks"].values():
+            row.update(status="blocked", outcome="evidence_block", reason="Missing.")
+        return engine
+
+    def test_a_provided_work_reaches_a_question_it_is_named_for_later(self):
+        """Review 2026-12-23: a work was adopted once at all, so the same file uploaded for a second blocked question
+        never reopened that one, and a corrected citation never reached the source list."""
+        from podcast_automate import provided_works
+        engine = self.blocked_pair()
+        raw, citation = fixtures.TEXT.encode(), "Kuran: Private Truth, Public Lies (1994)"
+        work = provided_works.add(self.root, raw, citation=citation, tasks=["task_a"])
+        self.assertEqual(engine.adopt_provided_works(), ["task_a"])
+        sources = len(engine.index.sources)
+        # The first question blocks again on the same work; the second joins.
+        engine.state["tasks"]["task_a"].update(status="blocked", outcome="evidence_block")
+        provided_works.add(self.root, raw, citation=citation, tasks=["task_b"])
+        self.assertEqual(engine.adopt_provided_works(), ["task_b"], "a question the work already served gets no new attempt")
+        self.assertEqual(engine.state["tasks"]["task_b"]["provided_work"], work["id"])
+        self.assertEqual(engine.state["provided_works"][work["id"]]["tasks"], ["task_a", "task_b"])
+        self.assertEqual(len(engine.index.sources), sources)
+        engine.state["tasks"]["task_b"].update(status="blocked", outcome="evidence_block")
+        self.assertEqual(engine.adopt_provided_works(), [])
+        # The same file with the right citation is the same source under it.
+        rows = provided_works.inventory(self.root)
+        corrected = {**rows[0], "id": "work_corrected", "citation": "Kuran: Private Truths, Public Lies (1995)", "tasks": ["task_b"]}
+        with patch("podcast_automate.provided_works.inventory", return_value=[*rows, corrected]):
+            self.assertEqual(engine.adopt_provided_works(), ["task_b"])
+            self.assertEqual([s.title for s in engine.index.sources if s.citation], [corrected["citation"]])
+            self.assertEqual(len(engine.index.sources), sources)
+            engine.save()
+            resumed = self.engine()
+            resumed.initialise(self.discovery, self.index, None, ())
+            self.assertEqual(resumed.adopt_provided_works(), [])
+
+    def test_a_work_adopted_before_its_questions_were_recorded_is_offered_once_to_the_one_passed_over(self):
+        from podcast_automate import provided_works
+        engine = self.blocked_pair()
+        work = provided_works.add(self.root, fixtures.TEXT.encode(), citation="Kuran: Private Truths, Public Lies (1995)",
+                                  tasks=["task_a", "task_b"])
+        # A ledger of before 2026-12-23: the work reopened task_a, which blocked again; task_b joined it later.
+        engine.adopt_provided_works()
+        del engine.state["provided_works"][work["id"]]["tasks"]
+        for row in engine.state["tasks"].values():
+            row.update(status="blocked", outcome="evidence_block")
+        engine.state["tasks"]["task_b"].pop("provided_work")
+        self.assertEqual(engine.adopt_provided_works(), ["task_b"])
+        self.assertEqual(engine.adopt_provided_works(), [])
+
+    def test_a_plan_paused_before_its_ledger_survives_a_changed_prompt(self):
+        """Review 2026-12-23: a run paused for quota between its plan and the last scope check, then resumed after an
+        update that changed the prompt of one of them, stopped with invalid_research_checkpoint on every resume."""
+        import podcast_automate.question_research as module
+        written, updated = module.instructions, " One sentence of an update."
+        # Paused at the first scope check with a new plan prompt, and at the second with a new scope prompt.
+        for receipt, checks, update in (
+                ("plan", 0, patch.object(module, "instructions", lambda name, **values: written(name, **values) + (
+                    updated if name == "question_plan" else ""))),
+                ("scope_0", 1, patch.object(module, "SCOPE_INSTRUCTIONS", module.SCOPE_INSTRUCTIONS + updated))):
+            with self.subTest(receipt=receipt):
+                self.work = self.root / f"runs/run_{receipt}"
+                seen, paused = [], [True]
+
+                def hook(prompt, schema, payload, kwargs, seen=seen, paused=paused, checks=checks):
+                    if schema is QuestionScopeReview:
+                        if paused and len(seen) == checks:
+                            raise AppError("Kontingent erschöpft.", code="quota_exhausted", status="waiting_for_quota")
+                        seen.append(schema)
+                    return self.keep_splitting(prompt, schema, payload, kwargs)
+                self.hook = hook
+                with self.assertRaises(AppError) as pause:
+                    self.engine().run(self.discovery, self.index)
+                self.assertEqual(pause.exception.code, "quota_exhausted")
+                paused.clear()
+                with update:
+                    engine = self.engine()
+                    engine.run(self.discovery, self.index)
+                self.assertEqual(engine.state["phase"], "completed")
+                self.assertTrue((engine.folder / f"{receipt}_superseded_receipt_00.json").exists())
+
     def test_the_web_search_of_an_explain_task_gets_no_recency_window(self):
         # Ontologies, 2026-10-01: the search for the 2014 W3C standards reported "recency filter cannot be met".
         self.config.recency_months = 6
@@ -2306,12 +2410,30 @@ class QuestionResearchTests(unittest.TestCase):
         gap = task_value(id="task_access")
         tasks.append(gap)
         rows[gap["id"]] = {"answer": None}
+        # The review of one answer found clauses of two findings not covered; a clause of a finding the answer does not
+        # have names nothing.
+        rows["task_part_02"]["verification"] = {"review": {"finding_support": [
+            {"finding_id": "f_1", "unsupported_clauses": ["in all populations"]}, {"finding_id": "f_2", "unsupported_clauses": []},
+            {"finding_id": "f_3", "unsupported_clauses": ["since 1990", "for the first time"]},
+            {"finding_id": "f_9", "unsupported_clauses": ["elsewhere"]}]}}
         plan = QuestionPlan(tasks=tasks)
         accepted = {"task_access": {"question": gap["question"], "question_ids": ["q_energy"], "reason": "Paywalled."}}
         dossier = assemble_dossier(self.discovery, plan, rows, accepted, "de-DE")
         self.assertEqual(len(dossier.findings), 150)
         self.assertEqual(len({f.id for f in dossier.findings}), 150)
         self.assertEqual(dossier.findings[5].id, "task_part_01__f_0")
+        # Review 2026-12-23: the scope note said the review had confirmed every finding as it stands, and the clauses it
+        # had not found covered stayed behind in the run's review files.
+        self.assertEqual(dossier.unsupported_clauses, {"task_part_02__f_1": ["in all populations"],
+                                                       "task_part_02__f_3": ["since 1990", "for the first time"]})
+        self.assertIn("Bei 2 von 150 Befunden", dossier.scope_note)
+        english = assemble_dossier(self.discovery, plan, rows, accepted, "en-US")
+        self.assertIn("For 2 of 150 findings", english.scope_note)
+        rows["task_part_02"].pop("verification")
+        covered = assemble_dossier(self.discovery, plan, rows, accepted, "de-DE")
+        self.assertIn("wie ihre Prüfung sie bestätigt hat", covered.scope_note)
+        # A dossier without such a clause is stored as before, so its hash and every binding to it stay.
+        self.assertNotIn("unsupported_clauses", covered.model_dump())
         self.assertEqual(dossier.coverage[0].status, "partial")
         self.assertIn("Paywalled.", dossier.coverage[0].gap)
         self.assertEqual(dossier.open_questions, [])
@@ -2325,6 +2447,40 @@ class QuestionResearchTests(unittest.TestCase):
                                                    "findings": dossier.model_dump()["findings"][:100]})
         errors = validate_dossier(composed, self.discovery, context)
         self.assertTrue(any("25 words" in e for e in errors) and any("150 words" in e for e in errors), errors)
+
+    def test_a_dossier_assembled_before_the_clauses_travelled_keeps_its_hash(self):
+        """Scripts and supplements are bound to a finished dossier: a stage run again writes the same one, and its
+        uncovered clauses come from the run's review."""
+        import podcast_automate.question_synthesis as module
+        from podcast_automate.research_quality import partly_supported
+        clause = "Configurations are assigned energies."
+
+        def partly(prompt, schema, payload, kwargs):
+            if schema is AnswerReview:
+                review = complete_fixture_response(AnswerReview(criteria=[dict(index=0, passed=True, reason="Met.")],
+                    supported=True, source_adequacy=True, issues=[]), payload)
+                review.finding_support[0].verdict = "partially_supported"
+                review.finding_support[0].unsupported_clauses = [clause]
+                return review
+        self.hook = partly
+        stored = lambda: (self.work / "complete_research/dossier.json").read_bytes()
+        written = module.assemble_dossier
+        with patch.object(module, "assemble_dossier", lambda *args, **values: written(*args, **{**values, "clauses": False})):
+            self.engine().run(self.discovery, self.index)
+        before, calls = stored(), len(self.calls)
+        self.assertNotIn(b"unsupported_clauses", before)
+        self.engine().run(self.discovery, self.index)
+        self.assertEqual((stored(), len(self.calls)), (before, calls))
+        found = {"task_definition__f_energy": [clause]}
+        self.assertEqual(partly_supported(ResearchDossier.model_validate_json(before), self.work), found)
+        # A run started now names them in the dossier.
+        self.work = self.root / "runs/run_new"
+        self.engine().run(self.discovery, self.index)
+        dossier = ResearchDossier.model_validate_json(stored())
+        self.assertEqual(dossier.unsupported_clauses, found)
+        self.assertEqual(partly_supported(dossier, self.work), found)
+        gate = json.loads((self.work / "research_quality_gate.json").read_text(encoding="utf-8"))
+        self.assertEqual(gate["dossier_hash"], digest(dossier.model_dump()))
 
     def test_an_assessment_objection_reopens_its_question_and_the_next_assembly_settles_it(self):
         assessments, routes = [], []
@@ -2614,9 +2770,10 @@ class QuestionResearchTests(unittest.TestCase):
         self.assertEqual(read_value(self.work / "question_research/synthesis/audit_01/assessment_scope.json")["requirements"], ["rq_001"])
 
 
-    def test_a_spent_dependent_beside_its_reopened_prerequisite_is_revalidated_and_a_stale_one_heals_on_resume(self):
+    def test_a_spent_dependent_waits_for_its_reopened_prerequisite_and_a_stale_one_heals_on_resume(self):
         """Ontologies, 2026-10-02: t53, noted after its reworks, stayed verified while its prerequisite t52 was reopened,
-        so its answer was checked against t52's old answer, and the resume stopped for good on that."""
+        so its answer was checked against t52's old answer, and the resume stopped for good on that. It waits for
+        t52's result now (review 2026-12-23) and is checked again only against another answer."""
         from podcast_automate.question_synthesis import assembled_review
 
         def plan(prompt, schema, payload, kwargs):
@@ -2638,17 +2795,27 @@ class QuestionResearchTests(unittest.TestCase):
         reopened, blocked = engine.reopen(dossier, review, report)
         self.assertEqual((reopened, blocked), (["task_definition"], []))
         synthesis = engine.state["tasks"]["task_synthesis"]
-        # Noted, not reworked, and revalidated against the reopened prerequisite.
-        self.assertEqual((synthesis["status"], synthesis["dependency_revision"], len(synthesis["reopenings"])), ("researching", 1, 2))
+        # Noted, not reworked; it keeps its answer while the prerequisite is at work, on a resume as well.
+        self.assertEqual((synthesis["status"], synthesis.get("dependency_revision"), len(synthesis["reopenings"])),
+                         ("verified", None, 2))
         self.assertEqual([n["task_id"] for n in engine.state["noted_objections"].values()], ["task_synthesis"])
-        # A run saved with the defect: the dependent kept its verified answer beside a reopened prerequisite.
+        self.assertEqual(engine.state["dirty_tasks"], ["task_definition"])
+        resumed = self.engine()
+        resumed.initialise(self.discovery, self.index, None, ())
+        self.assertEqual(resumed.state["tasks"]["task_synthesis"]["status"], "verified")
+        # The prerequisite ended with another answer and the run stopped there: the resume sends the dependent back.
         path = self.work / "question_research/state.json"
         state = read_value(path)
-        state["tasks"]["task_synthesis"].update(status="verified", answer=synthesis["draft_answer"])
+        row = state["tasks"]["task_definition"]
+        answer = {**row["draft_answer"], "summary": "Reworked."}
+        row.update(status="verified", answer=answer, verification={**row["reopenings"][-1]["previous_verification"],
+                                                                   "answer_hash": digest(answer)})
         save_value(path, state)
         resumed = self.engine()
         resumed.initialise(self.discovery, self.index, None, ())
-        self.assertEqual(resumed.state["tasks"]["task_synthesis"]["status"], "researching")
+        self.assertEqual({tid: r["status"] for tid, r in resumed.state["tasks"].items()},
+                         {"task_definition": "verified", "task_synthesis": "researching"})
+        self.assertEqual(resumed.state["dirty_tasks"], ["task_definition", "task_synthesis"])
 
 
 if __name__ == "__main__":

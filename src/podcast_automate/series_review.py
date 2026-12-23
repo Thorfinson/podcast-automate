@@ -12,6 +12,7 @@ from .editorial import TEACHING_SCOPE, terminology
 from .errors import AppError
 from .models import Contract, EpisodeScript, Identifier, LaterFields, NonEmpty
 from .research_patches import corrected_call
+from .script_evidence import quoted
 from .script_models import ScriptIssue
 from .storage import digest, write_json
 
@@ -119,9 +120,14 @@ def validate_review(review, scripts, criteria=CRITERIA, scope=None):
                            f"{', '.join(expected)}.", code="invalid_series_review", status="blocked")
         for evidence in check.evidence:
             text = passages.get((evidence.episode_id, evidence.segment_id))
-            if text is None or evidence.quote not in text:
-                raise AppError("Die Serienprüfung nennt unbekannte oder nicht wörtliche Textbelege.",
-                               code="invalid_series_evidence", status="blocked")
+            # The case of the first letter may differ, as in a script review's receipts (D-208); and the answer that is
+            # asked for again is told which quote failed (2026-12-23 review: one capital letter among some 60 quotes
+            # refused the whole review twice, with a message that named none of them).
+            if text is None or not quoted(evidence.quote, text):
+                fault = "Diesen Abschnitt gibt es nicht." if text is None else "Das Zitat steht so nicht im Abschnitt."
+                raise AppError("Die Serienprüfung nennt unbekannte oder nicht wörtliche Textbelege: "
+                               f"{check.criterion}, {evidence.episode_id}/{evidence.segment_id}: "
+                               f"„{evidence.quote[:200]}“. {fault}", code="invalid_series_evidence", status="blocked")
             cited.add(evidence.episode_id)
     # A series that passes, even with advisories, is vouched for by text from every episode.
     if not classify(review, scope)[0] and cited != set(expected):

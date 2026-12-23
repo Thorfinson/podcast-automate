@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -15,11 +16,12 @@ from podcast_automate.models import Chapter, EpisodeScript
 from podcast_automate.narration import StoryMaterial
 from podcast_automate.research_models import ResearchDossier
 from podcast_automate.runner import status
+from podcast_automate.script_artifacts import LATE_INPUTS, late_input, run_rate, run_sources
 from podcast_automate.script_models import Dependency, ScenePlan, ScriptIssue, ScriptReview, SeriesPlan
 from podcast_automate.script_pipeline import STORY_REPAIR_VERSION, STORY_REVIEW_SUFFIX, changed_segments, follow_up_scope
 from podcast_automate.script_checks import (SCRIPT_REVIEW_VERSION, SERIES_PLAN_VERSION, planning_dossier,
                                             quotation_errors, word_budget)
-from podcast_automate.scripting import run_script, validate_plan, validate_script
+from podcast_automate.scripting import load_research, run_script, validate_plan, validate_script
 from podcast_automate.series_review import SeriesReview
 from podcast_automate.storage import file_hash, read_yaml, write_json, write_yaml
 from podcast_automate.story_agent import OrientationReview, OrientationSheet, StoryCritique
@@ -1157,6 +1159,142 @@ class ScriptingTests(fixtures.ScriptProjectCase):
         self.assertEqual(raised.exception.code, "invalid_revision")
         self.assertEqual(len(self.calls), calls)
 
+    def stopped_in_review(self, **options):
+        """A run whose agent has written its episode and that waits for a quota before its script review."""
+        def model(prompt, output_type, directory, **kwargs):
+            if output_type is ScriptReview:
+                raise AppError("Quota", code="quota_exhausted", status="waiting_for_quota")
+            return self.model(prompt, output_type, directory, **kwargs)
+        with patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=model):
+            run = run_script(self.root, **options)
+        self.assertEqual(run.status, "waiting_for_quota")
+        return run
+
+    def test_an_older_run_never_replaces_the_episode_a_newer_one_has_published(self):
+        """2026-12-23 review: resuming a stopped run published its older text over the version a later run had
+        published since, without a word."""
+        older = self.stopped_in_review()
+        with patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=self.model):
+            newer = run_script(self.root)
+            self.assertEqual(newer.status, "completed")
+            published, calls = (self.root / "episodes/ep_001/script.yaml").read_bytes(), len(self.calls)
+            with self.assertRaises(AppError) as raised:
+                run_script(self.root, resume=True, run_id=older.run_id)
+            self.assertEqual((raised.exception.code, raised.exception.status), ("newer_script_published", "blocked"))
+            self.assertIn(newer.run_id, str(raised.exception))
+            self.assertEqual(len(self.calls), calls, "nothing is paid for before the refusal")
+            # The newer run itself resumes as before.
+            self.assertEqual(run_script(self.root, resume=True, run_id=newer.run_id).status, "completed")
+        self.assertEqual((self.root / "episodes/ep_001/script.yaml").read_bytes(), published)
+
+    def test_a_new_run_names_the_researchs_sources_instead_of_copying_them(self):
+        """2026-12-23 review: every script run copied the whole source index into its inputs.json, up to 112 MB each."""
+        with patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=self.model):
+            run = run_script(self.root)
+            resumed = run_script(self.root, resume=True)
+        self.assertEqual((run.status, resumed.status, resumed.run_id), ("completed", "completed", run.run_id))
+        root = self.root.resolve()
+        work = root / "runs" / run.run_id
+        inputs = json.loads((work / "inputs.json").read_text(encoding="utf-8"))
+        self.assertNotIn("sources", inputs)
+        self.assertNotIn("source_titles", inputs, "no stored title needed a correction")
+        index = root / "runs" / self.research.run_id / "complete_research/source_index.json"
+        self.assertEqual(inputs["sources_file"], {"path": index.relative_to(root).as_posix(), "sha256": file_hash(index)})
+        self.assertEqual(run_sources(work, inputs), load_research(root, self.config)[3])
+        # A changed index is another research than the one the run told from.
+        index.write_bytes(index.read_bytes() + b" ")
+        with self.assertRaises(AppError) as raised:
+            run_sources(work, inputs)
+        self.assertEqual(raised.exception.code, "invalid_research")
+
+    def test_a_run_begun_with_a_copy_of_the_sources_goes_on_with_it(self):
+        with patch("podcast_automate.scripting.source_inputs",
+                   side_effect=lambda root, research_id, sources, saved: {"sources": sources.model_dump()}):
+            run = self.stopped_in_review()
+        work = self.root.resolve() / "runs" / run.run_id
+        before = (work / "inputs.json").read_bytes()
+        with patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=self.model):
+            resumed = run_script(self.root, resume=True)
+        self.assertEqual((resumed.status, resumed.run_id), ("completed", run.run_id))
+        self.assertEqual((work / "inputs.json").read_bytes(), before)
+        inputs = json.loads(before)
+        self.assertEqual(run_sources(work, inputs).model_dump(), inputs["sources"])
+
+    def test_a_run_tells_from_the_corrected_titles_it_started_with(self):
+        """A stored title can be a file name and an author the user a scan was made by (sources.cited_documents): a new
+        run's outline and review read the corrected ones, frozen with its inputs, a started one those it has."""
+
+        def named(title):
+            return lambda root, documents: [d.model_copy(update={"title": title, "authors": ["A. Reader"]})
+                                            for d in documents]
+        with patch("podcast_automate.scripting.cited_documents", side_effect=named("The real title")):
+            run = self.stopped_in_review()
+        work, titles = self.root.resolve() / "runs" / run.run_id, []
+
+        def model(prompt, output_type, directory, **kwargs):
+            if output_type is ScriptReview:
+                titles.extend((s["title"], s["authors"]) for s in json.loads(prompt.splitlines()[-1])["sources"])
+            return self.model(prompt, output_type, directory, **kwargs)
+        with patch("podcast_automate.scripting.cited_documents", side_effect=named("Another title since")), \
+                patch("podcast_automate.script_artifacts.cited_documents", side_effect=named("The title readers see")), \
+                patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=model):
+            resumed = run_script(self.root, resume=True)
+        self.assertEqual(resumed.status, "completed")
+        self.assertEqual(set(map(str, titles)), {str(("The real title", ["A. Reader"]))})
+        inputs = json.loads((work / "inputs.json").read_text(encoding="utf-8"))
+        self.assertEqual({s.title for s in run_sources(work, inputs).sources}, {"The real title"})
+        # The show notes name a source as it is known on the day of the export.
+        self.assertIn("The title readers see", (self.root / "episodes/ep_001/show_notes.md").read_text(encoding="utf-8"))
+
+    def test_clauses_no_passage_covers_reach_the_agent_and_the_script_review(self):
+        """2026-12-23 review: 552 of 1,179 findings of four finished runs hold clauses their own review had found not
+        covered by the cited passages, and 2,381 published segments rest on them; neither the agent nor the review of
+        the script was told. They are read from the research run, also from one finished before."""
+        clauses, seen = {"f_energy": ["and it always finds the best fit"]}, []
+
+        def model(prompt, output_type, directory, **kwargs):
+            if output_type is ScriptReview:
+                seen.append((kwargs["prompt_version"], prompt, json.loads(prompt.splitlines()[-1])))
+            return self.model(prompt, output_type, directory, **kwargs)
+        with patch("podcast_automate.script_pipeline.partly_supported", return_value=clauses) as read, \
+                patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=model):
+            run = run_script(self.root)
+        self.assertEqual(run.status, "completed", run.stages["review"].error)
+        self.assertEqual(read.call_args.args[1], self.root.resolve() / "runs" / self.research.run_id)
+        material = json.loads((self.root / "runs" / run.run_id / "story/ep_001/material.json").read_text(encoding="utf-8"))
+        self.assertEqual([f.get("not_covered_by_source") for f in material["findings"]], [clauses["f_energy"]])
+        ((version, prompt, payload),) = seen
+        self.assertEqual(version, STORY_REVIEW + "+uncovered")
+        self.assertEqual(payload["not_covered_by_source"], clauses)
+        self.assertIn("not_covered_by_source lists, per finding id", prompt)
+        # A review of findings the passages carry in full stays word for word what it was.
+        seen.clear()
+        with patch("podcast_automate.script_pipeline.partly_supported", return_value={}), \
+                patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=model):
+            self.assertEqual(run_script(self.root).status, "completed")
+        self.assertEqual(seen[0][0], STORY_REVIEW)
+        self.assertNotIn("not_covered_by_source", seen[0][1])
+
+    def test_a_run_whose_writer_cannot_start_stops_before_its_first_paid_call(self):
+        """2026-12-23 review: with Codex or OpenRouter for the other calls, a run paid for its outline, its story
+        material and its orientation before the first session said that Claude is not logged in."""
+        folder = self.root.parent / "logged_out"
+        folder.mkdir()
+        command = agent_variant(folder, 'print(json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))',
+                                'print(json.dumps({"loggedIn": False}))', example_script())
+        with patch("podcast_automate.claude_code.claude_command", return_value=command), \
+                patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=self.model):
+            run = run_script(self.root)
+            self.assertEqual((run.status, run.stages["planning"].error.code), ("blocked", "authentication_required"))
+            self.assertEqual(self.calls, [])
+        # Logged in again, the same run goes on; a run that has written its episode no longer asks.
+        with patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=self.model):
+            self.assertEqual(run_script(self.root, resume=True).status, "completed")
+        waiting = self.stopped_in_review()
+        with patch("podcast_automate.claude_code.claude_command", return_value=command), \
+                patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=self.model):
+            self.assertEqual(run_script(self.root, resume=True, run_id=waiting.run_id).status, "completed")
+
     def test_plan_rejects_cycles_and_forward_prerequisites(self):
         dossier = ResearchDossier.model_validate(read_yaml(self.root / "research/dossier.yaml"))
         plan = example_plan()
@@ -1343,6 +1481,40 @@ class EpisodeArchiveTests(unittest.TestCase):
             self.assertEqual(len(list((root / "episodes/archive").iterdir())), 2)
 
 
+class LateInputTests(unittest.TestCase):
+    """2026-12-23 review: the Studio's first overview parsed every published episode's inputs.json for its speaking
+    rate, 80 files of up to 112 MB; the rate stands at the file's end."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "inputs.json"
+
+    def test_the_late_inputs_are_read_from_the_files_end_and_match_the_whole_file(self):
+        review = {"series_review_version": "series_review.v1"}
+        # Everything before them may hold the same words.
+        decoy = {"text": 'a line\n  "speaking_rate": 99,\n}', "speaking_rate": 99, **review}
+        for late in ({**review, "speaking_rate": 148, "episode_minutes": 35.0}, {**review, "speaking_rate": 148.5},
+                     {**review, "episode_minutes": 10.0}, review):
+            write_json(self.path, {"research_run": "run_r", "sources": [decoy] * 300, "revision": decoy, **late})
+            with self.subTest(late), patch("podcast_automate.script_artifacts.read_text",
+                                           side_effect=AssertionError("the whole file was read")):
+                self.assertEqual({key: late_input(self.path.parent, key) for key in LATE_INPUTS},
+                                 {key: late.get(key) for key in LATE_INPUTS})
+                self.assertEqual(run_rate(self.path.parent), late.get("speaking_rate", 130))
+
+    def test_another_layout_is_read_whole_and_a_missing_or_broken_file_counts_as_the_old_rate(self):
+        self.assertEqual(run_rate(self.path.parent), 130)
+        # A run from before the series review, and a file another tool wrote.
+        for data, rate in ((json.dumps({"research_run": "run_r", "episode": None}, indent=2) + "\n", 130),
+                           (json.dumps({"speaking_rate": 150, "series_review_version": "series_review.v1"}), 150),
+                           ("", 130), ("{", 130), ("[]", 130), ('{\n  "speaking_rate": oops\n}\n', 130),
+                           ('{\n  "speaking_rate": "fast"\n}\n', 130)):
+            self.path.write_text(data, encoding="utf-8")
+            with self.subTest(data):
+                self.assertEqual(run_rate(self.path.parent), rate)
+
+
 class QuotationTests(unittest.TestCase):
     WORDS = ("models assign an energy to each configuration and lower energy marks a better fit between "
              "observed variables while learning and inference remain distinct operations of the same "
@@ -1376,9 +1548,34 @@ class QuotationTests(unittest.TestCase):
         for assembled, expected in ((True, 1), (False, 0)):
             dossier = ResearchDossier(topic="Test topic", scope_note="s", findings=[finding], coverage=[],
                                       open_questions=[], assembled=assembled)
-            pipeline = SimpleNamespace(dossier=dossier, context=self.sources(), sources=None)
+            pipeline = SimpleNamespace(dossier=dossier, context=self.sources(), sources=None,
+                                       work=Path("no run"), root=Path("no project"),
+                                       review_sources=lambda planned: self.sources())
             errors = ScriptRun.script_errors(pipeline, script, entry)
             self.assertEqual(sum("verbatim" in e for e in errors), expected, errors)
+
+    def test_the_quote_rule_counts_the_material_and_the_corpus_together_and_strands_no_saved_draft(self):
+        """2026-12-23 review: the session's check counted the given passages and the corpus sections it used apart, and
+        the run's own check left the corpus out, so one source gave up to twice the limit."""
+        from types import SimpleNamespace
+        from podcast_automate.script_pipeline import ScriptRun
+        given = [{"source_id": "src_a", "sections": [{"reference": "src_a#s1", "text": " ".join(self.WORDS[:15])}]}]
+        used = [{"source_id": "src_a", "sections": [*given[0]["sections"], {
+            "reference": "src_a#s2", "text": " ".join(self.WORDS[15:31])}]}]
+        pipeline = SimpleNamespace(dossier=SimpleNamespace(assembled=True), context=[], sources=None,
+                                   review_sources=lambda planned: used)
+        script, entry = example_script(), example_plan().episodes[0]
+        script.segments[0].text = "Zitat: " + " ".join(self.WORDS[:15])
+        script.segments[1].text = "Und: " + " ".join(self.WORDS[15:31])
+
+        def quoted(draft, **options):
+            with patch("podcast_automate.script_pipeline.episode_sources", return_value=given):
+                return [e for e in ScriptRun.script_errors(pipeline, draft, entry, **options) if "verbatim" in e]
+        self.assertIn("31 words", quoted(script)[0])
+        self.assertEqual(quoted(script, corpus=False), [], "a draft saved while they were counted apart stays usable")
+        # A repair is not refused for what the draft it repairs quoted before; it is for a source it starts to quote.
+        self.assertEqual(quoted(script, before=script), [])
+        self.assertTrue(quoted(script, before=example_script()))
 
     def test_the_plan_reads_an_assembled_dossier_without_excerpts_and_a_composed_one_whole(self):
         from podcast_automate.research_models import Evidence, Finding

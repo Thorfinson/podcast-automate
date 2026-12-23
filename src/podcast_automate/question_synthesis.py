@@ -14,8 +14,7 @@ from .errors import AppError
 from .evidence_models import EVIDENCE_VERSION, FindingSupport, SourceAssessment
 from .prompts import instructions
 from .question_answering import read_context
-from .question_dependencies import (changed_prerequisites, invalidate_dependents, passing_memory, prerequisite_refs,
-                                    prerequisites_current, revalidate)
+from .question_dependencies import passing_memory
 from .question_ownership import editable_findings, finding_owners, preserve_unrelated
 from .research_gap_probe import coverage_terms, gap_id, probe, settle
 from .research_evidence import (EVIDENCE_INSTRUCTIONS, SYNTHESIS_EVIDENCE_RULE, SYNTHESIS_INSTRUCTIONS,
@@ -30,7 +29,7 @@ from .research_quality import (ResearchAssessment, check_assessment, cite_findin
 from .research_retrieval import merge_context, references, select_context
 from .research_review import ROUTING_INSTRUCTIONS, SourceReview, needs_research
 from .research_tasks import QuestionPlan, ReopenPlan
-from .storage import atomic_text, digest, write_json
+from .storage import atomic_text, digest, read_text, write_json
 
 # One Opus 5 window (claude_code.PROMPT_LIMIT_CHARS, 300 000 characters) bounds every synthesis call.
 # The instructions, the JSON framing and the answer share it, so the material a call carries stays
@@ -216,18 +215,23 @@ def dossier_finding_id(task_id, finding_id):
     return f"{task_id}__{finding_id}"
 
 
-def assemble_dossier(discovery, plan, rows, accepted, language):
+def assemble_dossier(discovery, plan, rows, accepted, language, *, clauses=True):
     """The dossier as the sum of the verified answers, without a model call: every finding of every answer, unchanged
     but for its qualified id, in plan order; per research question the findings of the tasks that serve it; and the
     answers' summaries and limits. Accepted gaps stay coverage gaps, as in a composed dossier. Each finding was
-    checked against its passages by the review of its answer (question_answering); nothing is rewritten here."""
-    findings, digests = [], []
+    checked against its passages by the review of its answer (question_answering); nothing is rewritten here. The
+    clauses that review found not covered by the passages travel beside the findings (``unsupported_clauses``);
+    ``clauses=False`` is the dossier of before 2026-12-23, without them."""
+    findings, digests, uncovered = [], [], {}
     for task in plan.tasks:
         answer = rows[task.id].get("answer")
         if task.id in accepted or not answer:
             continue
         ids = {f["id"]: dossier_finding_id(task.id, f["id"]) for f in answer["findings"]}
         findings.extend(Finding.model_validate({**f, "id": ids[f["id"]]}) for f in answer["findings"])
+        review = ((rows[task.id].get("verification") or {}).get("review") or {}) if clauses else {}
+        uncovered.update({ids[r["finding_id"]]: list(r["unsupported_clauses"]) for r in review.get("finding_support", [])
+                          if r["finding_id"] in ids and r.get("unsupported_clauses")})
         digests.append(AnswerDigest(task_id=task.id, question=task.question, question_ids=list(task.question_ids),
                                     summary=answer["summary"], limits=list(answer.get("limits", [])),
                                     finding_ids=list(ids.values())))
@@ -246,12 +250,20 @@ def assemble_dossier(discovery, plan, rows, accepted, language):
             question_id=question.id, status="answered" if not gaps else "partial" if answered else "unanswered",
             finding_ids=[fid for d in digests if d.task_id in answered for fid in d.finding_ids], gap=" ".join(gaps)))
     note = (f"Zusammengesetzt aus {len(digests)} einzeln an ihren Quellen geprüften Antworten auf "
-            f"{len(plan.tasks)} Teilfragen; die Befunde stehen unverändert so, wie ihre Prüfung sie bestätigt hat."
-            if german else
-            f"Assembled from {len(digests)} answers to {len(plan.tasks)} tasks, each checked against its sources; "
-            "the findings stand unchanged as their review confirmed them.")
+            f"{len(plan.tasks)} Teilfragen; " if german else
+            f"Assembled from {len(digests)} answers to {len(plan.tasks)} tasks, each checked against its sources; ")
+    if uncovered:
+        # The note said "as their review confirmed them" of findings the review had confirmed only in part.
+        note += (f"die Befunde stehen unverändert so, wie sie geprüft wurden. Bei {len(uncovered)} von {len(findings)} "
+                 "Befunden fand die Prüfung einzelne Aussageteile nicht von den Quellenstellen gedeckt; sie sind beim "
+                 "Befund genannt." if german else
+                 f"the findings stand unchanged as they were reviewed. For {len(uncovered)} of {len(findings)} findings "
+                 "the review found single clauses not covered by the cited passages; they are named with the finding.")
+    else:
+        note += ("die Befunde stehen unverändert so, wie ihre Prüfung sie bestätigt hat." if german else
+                 "the findings stand unchanged as their review confirmed them.")
     return ResearchDossier(topic=discovery.topic, scope_note=note, findings=findings, coverage=coverage,
-                           open_questions=[], assembled=True, answers=digests)
+                           open_questions=[], assembled=True, answers=digests, unsupported_clauses=uncovered)
 
 
 def assembled_review(dossier, rows, context):
@@ -358,6 +370,16 @@ class SynthesisMixin:
             raise AppError("Keine Teilfrage hat eine geprüfte Antwort; das Dossier hat keinen Inhalt.",
                            code="research_coverage_incomplete", status="blocked")
         dossier = assemble_dossier(discovery, plan, self.state["tasks"], accepted, self.config.language)
+        finished = self.work / "complete_research" / "dossier.json"
+        if dossier.unsupported_clauses and finished.exists():
+            # A finished run whose stage runs again: a dossier assembled from the same answers before the clauses
+            # travelled stays as it is, since scripts and supplements are bound to its hash.
+            # research_quality.partly_supported finds its clauses in the run's review.
+            stored = json.loads(read_text(finished))
+            earlier = assemble_dossier(discovery, plan, self.state["tasks"], accepted, self.config.language, clauses=False)
+            if all(stored.get(key) == value for key, value in earlier.model_dump(
+                    mode="json", include={"scope_note", "findings", "answers"}).items()):
+                dossier = earlier
         context = complete_context(self.reader, [e.reference for f in dossier.findings for e in f.evidence])
         errors = validate_dossier(dossier, discovery, context)
         if errors:
@@ -1424,7 +1446,7 @@ class SynthesisMixin:
             objected = self.objected_scope(task_id, row, anchored.get(task_id, []))
             memory = passing_memory(row, *objected) if objected is not None else None
             row.update(status="researching", answer=None, draft_answer=row["reopenings"][-1]["previous_answer"],
-                       feedback=[*texts, *([REVISE_NOTE] if revise else [])], step=0, no_progress=0, fallbacks=0, pending=None,
+                       feedback=[*texts, *([REVISE_NOTE] if revise else [])], step=0, extra_steps=0, no_progress=0, fallbacks=0, pending=None,
                        revise_only=revise, pass_web_start=row.get("web_attempts", 0),
                        activity=("Einwand der Gesamtprüfung betrifft nur den Wortlaut: Antwort wird an den "
                        "gelesenen Stellen korrigiert") if revise else "Mit konkretem Einwand aus der Gesamtprüfung wieder geöffnet")
@@ -1438,10 +1460,10 @@ class SynthesisMixin:
                 row["current_refs"] = [ref for ref in dict.fromkeys([*previous_refs, *cited.get(task_id, [])])
                                        if ref in self.reader.lookup]
             reopened.append(task_id)
-        # A question noted after its reworks keeps its answer, so it did not change: its dependents stay, and it is
-        # itself revalidated when a prerequisite of it was reopened (Ontologies, 2026-10-02: t53 beside t52).
-        # question_dependencies.revalidate counts each revalidation in row["revalidations"].
-        dirty = invalidate_dependents(self.state, [t for t in reasons if t not in accepted and t not in spent])
+        # A question noted after its reworks keeps its answer, so it did not change. The answers that build on a
+        # reopened question stay as they are until it has its result, and are checked again only if that is another
+        # answer (question_dependencies.outdated_dependents); recheck_dependents then adds them here.
+        dirty = sorted(t for t in reasons if t not in accepted and t not in spent)
         if dossier.assembled:
             # What became of each objection, for the next round's follow-up assessment; the requirement and remedy let the
             # next round's scope recognise a requirement whose objection left nothing to research (settled_requirements).
@@ -1522,13 +1544,15 @@ class SynthesisMixin:
         So is a question whose rework ended blocked (failed_rework): the rework found nothing that closes the objection,
         so the answer verified before it comes back and the objection is noted with basis ``rework_blocked``. Before
         (2026-10-02), the reopening had cleared that answer, the run stopped, and accepting the gap dropped a verified
-        answer from the dossier; a residual finish kept only questions blocked for spent reworks."""
+        answer from the dossier; a residual finish kept only questions blocked for spent reworks.
+
+        A kept answer may have been verified against another answer of a prerequisite reworked in the same round:
+        recheck_dependents asks for every verified answer, this one included, before anything is finished."""
         if self.prompt_generation < ASSEMBLED_GENERATION:
             return []
         kept, reworked = [], False
         with self.guarded():
             closed = set(self.state.get("closed_objections", []))
-            tasks = {task.id: task for task in QuestionPlan.model_validate(self.state["plan"]).tasks}
             for task_id, row in self.state["tasks"].items():
                 answer, verification = row.get("answer"), row.get("verification") or {}
                 spent = row.get("outcome") == "audit_block" or row.get("accepted_gap")
@@ -1549,7 +1573,6 @@ class SynthesisMixin:
                                answer_locked=False, lock=None, pending=None,
                                activity="Die Nachbesserung fand keine neuen Belege; die zuletzt geprüfte Antwort bleibt, "
                                         "der Einwand steht als Grenze im Bericht")
-                    self.recheck_kept(tasks[task_id], row)
                     kept.append(task_id)
                     reworked = True
                     continue
@@ -1560,22 +1583,12 @@ class SynthesisMixin:
                 row.pop("accepted_gap", None)
                 row.update(status="verified", outcome=answer.get("outcome", "supported_answer"), reason="",
                            activity="Nach zwei Nachbesserungen bleibt die zuletzt geprüfte Antwort; der Einwand steht als Grenze im Bericht")
-                self.recheck_kept(tasks[task_id], row)
                 kept.append(task_id)
             if kept:
                 self.save("Teilfragen ohne weitere Nachbesserung behalten ihre zuletzt geprüfte Antwort; ihre Einwände stehen "
                           "als Grenzen im Bericht" if reworked else
                           "Zweimal nachgebesserte Teilfragen behalten ihre geprüfte Antwort; ihre Einwände stehen als Grenzen im Bericht")
         return kept
-
-    def recheck_kept(self, task, row):
-        """A kept answer whose verification bound other prerequisite answers than today's is checked against them
-        again, as the resume does (prerequisites_current). A prerequisite reworked in the same round as this question
-        passed its new answer, and the dependent came back verified against the old one (2026-10-02 review)."""
-        if not prerequisites_current(task, self.state, row.get("verification")):
-            changed = changed_prerequisites(task.depends_on, self.state, row.get("verification"))
-            revalidate(row, activity="Behaltene Antwort wird gegen die geänderte Voraussetzung nachgeprüft",
-                       scope_refs=prerequisite_refs(self.state, changed))
 
     def noted_after_reworks(self):
         """The objections noted against questions whose reworks are spent, as the quality report lists them, and those

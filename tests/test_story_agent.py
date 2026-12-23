@@ -1,10 +1,11 @@
 """The story agent (story_agent.py, D-181): its checks, its folder and a whole run written by a fake session."""
 import json
 import math
+import os
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -20,13 +21,15 @@ from podcast_automate.scripting import STORY_STAGES, approve_outline, next_episo
 from podcast_automate.storage import read_yaml, write_json, write_yaml
 from podcast_automate.errors import AppError
 from podcast_automate.models import ResearchLimits
-from podcast_automate.scripting import STARTING_RATES, measured_rate, speaking_rate
-from podcast_automate.story_agent import (ALLOWED_TOOLS, TARGET_SHARE, OrientationCheck,
-                                          OrientationItem, OrientationReview, OrientationSheet, StoryCritique,
-                                          commands_folder, draft_errors, earlier_episodes, echo_errors, planned_entry,
-                                          prepare, run_agent, session_command, session_files, session_timeout,
-                                          task_text, used_documents)
-from tests.script_fixtures import ScriptProjectCase, fake_agent
+from podcast_automate.scripting import STARTING_RATES, load_research, measured_rate, speaking_rate
+from podcast_automate.story_agent import (CRITIQUE_VERSION, FOLLOWUP_CRITIQUE_VERSION, LEGACY_SESSION_VERSIONS,
+                                          TARGET_SHARE, CritiquePoint, CritiqueScores, OrientationCheck, OrientationItem, OrientationReview,
+                                          OrientationSheet, Scale, StoryCritique, accepted_draft,
+                                          commands_folder, draft_errors, earlier_episodes, echo_errors, material, planned_entry,
+                                          prepare, rated_drafts, run_agent, same_task, serve_critiques, session_command,
+                                          session_files, session_timeout, task_text, used_documents, write_episode)
+from podcast_automate.storage import digest, file_hash
+from tests.script_fixtures import ScriptProjectCase, example_plan, fake_agent
 
 # A stand-in for a session on an Anthropic key: it records the key, the dropped login token and the money cap it was
 # given, and reports the session's cost.
@@ -85,6 +88,38 @@ class StoryAgentChecksTests(unittest.TestCase):
         errors = echo_errors(script)
         self.assertEqual(len(errors), 1)
         self.assertIn("b:", errors[0])
+
+    def test_a_short_question_after_a_long_turn_is_no_echo(self):
+        """2026-12-23 review: every word of the other host's whole turn counted, so "Und dann?" and "Warum?" were
+        refused after any longer turn that held those words somewhere."""
+        told = ("Warum er blieb, weiß niemand, und dann kam der Winter. Die Boten ritten nach Naumburg, der Bischof las den "
+                "Brief zweimal, legte ihn beiseite und schwieg bis zum Abend.")
+
+        def echoes(answer, before=told):
+            return echo_errors(EpisodeScript(episode_id="ep_001", title="Probe", purpose="deep_dive",
+                                             chapters=[Chapter(chapter_id="s1", title="Eins")],
+                                             segments=[segment("a", "s1", "host_a", before),
+                                                       segment("b", "s1", "host_b", answer)]))
+        for answer in ("Und dann?", "Warum?", "Und niemand weiß warum. Seltsam."):
+            self.assertEqual(echoes(answer), [], answer)
+        for answer in ("Bis zum Abend.", "Zum Abend?", "Bis zum Abend. Und dann?"):
+            self.assertEqual(len(echoes(answer, "Der Bischof, er schwieg bis zum Abend.")), 1, answer)
+
+    def test_a_source_is_quoted_at_most_once_the_limit_over_the_material_and_the_corpus(self):
+        """2026-12-23 review: the given passages and the corpus sections were counted apart, so one source gave up to
+        twice its 25 words."""
+        first = "Der König zog mit wenigen Männern über den gefrorenen Fluss in das dunkle Tal hinein und wartete lange"
+        second = "Am Morgen fanden die Mönche nur noch kalte Asche und eine zerbrochene Glocke neben dem alten Tor"
+        context = {"entry": entry().model_dump(), "roles": ["host_a", "host_b"], "assembled": True, "sections": [],
+                   "sources": [{"source_id": "src_a", "title": "A", "sections": [{"reference": "src_a#sec_1", "text": first}]}],
+                   "length": {"minimum_words": 1, "target_words": 200}, "root": str(self.folder)}
+        (self.folder / "sources_used.json").write_text('[{"reference": "src_a#sec_2", "why": "Die Asche."}]', encoding="utf-8")
+        script = EpisodeScript(episode_id="ep_001", title="Probe", purpose="deep_dive",
+                               chapters=[Chapter(chapter_id="s1", title="Eins"), Chapter(chapter_id="s2", title="Zwei")],
+                               segments=[segment("a", "s1", "host_a", first, ["f_a"]),
+                                         segment("b", "s2", "host_b", second, ["f_b"])])
+        errors = draft_errors(self.folder, script, [("src_a#sec_2", "A", second)], context)
+        self.assertEqual(len([error for error in errors if "words of this source verbatim" in error]), 1, errors)
 
     def test_the_draft_is_held_to_the_run_checks_and_the_length_cap(self):
         prepare(self.folder, material={"episode": entry().model_dump()},
@@ -147,7 +182,8 @@ class StoryAgentChecksTests(unittest.TestCase):
         settled = settle_receipts(review, script).claim_checks[0]
         self.assertEqual((settled.verdict, settled.source_refs), ("preserved", ["src_a#sec_2"]))
         # A writing-prompt run never cites sections; a story run only those its review is given.
-        story_run = SimpleNamespace(config=None, dossier=SimpleNamespace(assembled=False),
+        story_run = SimpleNamespace(config=None, dossier=SimpleNamespace(assembled=False), work=self.folder,
+                                    root=self.folder,
                                     source_sections=lambda episode: ({"src_a#sec_9"}, {}))
         self.assertTrue(any("src_a#sec_2" in error for error in ScriptRun.script_errors(story_run, script, entry())))
 
@@ -297,7 +333,7 @@ class StoryAgentChecksTests(unittest.TestCase):
             s.model_copy(update={"text": "Satz c, belegt."}) if s.segment_id == "c" else
             s.model_copy(update={"source_refs": ["src_a#sec_1"]}) if s.segment_id == "f" else s for s in draft.segments]})
         run = SimpleNamespace(work=self.folder, root=self.folder, invoke=lambda *args, **kwargs: answer,
-                              script_errors=lambda script, planned: [])
+                              script_errors=lambda script, planned, before: [])
         grounding = ScriptIssue(category="grounding", segment_ids=["c"], reason="Kein Beleg.")
         with patch("podcast_automate.story_agent.material", return_value=({"sections": []}, {})):
             repaired = ScriptRun.story_repair(run, None, entry(), draft, ScriptReview(issues=[grounding], limitations=[]))
@@ -314,15 +350,12 @@ class StoryAgentChecksTests(unittest.TestCase):
         self.assertIn("## Opening and ending", text)
         # Ten minutes keep the two hours the lab's sessions fit in; a 45-minute episode gets six.
         self.assertEqual((session_timeout(10), session_timeout(45)), (2 * 3600, 6 * 3600))
-        command = session_command(["claude"])
+        folder = self.folder / "story" / "ep_001"
+        command = session_command(["claude"], folder=folder)
         self.assertEqual(command[command.index("--tools") + 1], "Read,Write,Edit,Glob,Grep,Bash")
-        self.assertEqual(command[command.index("--allowedTools") + 1], ALLOWED_TOOLS)
         self.assertIn("--no-session-persistence", command)
-        self.assertNotIn("WebSearch", ALLOWED_TOOLS)
-        for name in ("check", "critique", "search", "read"):
-            self.assertIn(f"Bash(python {name}.py:*)", ALLOWED_TOOLS)
         self.assertNotIn("--max-budget-usd", command, "a subscription session has no money cap")
-        self.assertIn("--max-budget-usd", session_command(["claude"], budget_usd=40))
+        self.assertIn("--max-budget-usd", session_command(["claude"], budget_usd=40, folder=folder))
         # Episode 1 introduces the series after its opening story; every episode reads the ones before it (D-184).
         self.assertIn("## The episodes before this one", text)
         self.assertIn("one to two minutes", text)
@@ -399,7 +432,36 @@ class StoryAgentChecksTests(unittest.TestCase):
         call = next(path.parent for path in self.folder.glob("calls/call_*/billing.json"))
         rows = json.loads((call / "billing.json").read_text(encoding="utf-8"))
         self.assertEqual([(row["state"], row["usd"], row["provider"]) for row in rows], [("priced", 3.25, "claude_api")])
+        self.assertEqual([(row["session"], row["cap_usd"]) for row in rows], [(True, 40.0)])
         self.assertEqual(json.loads((call / "metadata.json").read_text(encoding="utf-8"))["provider"], "claude_api")
+
+    def test_a_session_gets_no_more_money_than_the_run_has_left(self):
+        """2026-12-23 review: every session was capped at 40 USD whatever the run's limit had left, and a session
+        started with money for a tenth of one."""
+        script = self.folder / "fake_key_claude.py"
+        script.write_text(KEY_SESSION, encoding="utf-8")
+        folder = self.folder / "story" / "ep_001"
+        folder.mkdir(parents=True)
+        limits = {"model_calls": 10, "search_rounds": 1, "sources": 1, "cost_usd": 25.0}
+        pipeline = SimpleNamespace(work=self.folder, text_generation={"provider": "claude_api"},
+                                   adapter=SimpleNamespace(anthropic_key="sk-ant-test"),
+                                   limits=lambda: ResearchLimits(**limits))
+        with patch("podcast_automate.claude_code.claude_command", return_value=[sys.executable, str(script)]):
+            run_agent(pipeline, folder)
+            seen = json.loads((folder / "seen.json").read_text(encoding="utf-8"))
+            self.assertEqual(seen["budget"], "25", "what the limit has left, not the session's own 40")
+            limits["cost_usd"] = 10.0
+            (folder / "seen.json").unlink()
+            with self.assertRaises(AppError) as caught:
+                run_agent(pipeline, folder)
+        self.assertEqual(caught.exception.code, "cost_limit_reached")
+        self.assertFalse((folder / "seen.json").exists(), "the session never started")
+        budget = json.loads((self.folder / "budget.json").read_text(encoding="utf-8"))
+        self.assertEqual((budget["model_calls"], budget["billed_usd"]), (1, 3.25), "the stopped call was given back")
+        from podcast_automate.story_agent import session_failure
+        reached = {"subtype": "error_max_budget_usd", "is_error": True, "result": ""}
+        self.assertEqual(session_failure(reached, 1, "", True, 25.0).code, "cost_limit_reached", "the run's own limit")
+        self.assertEqual(session_failure(reached, 1, "", True, 40.0).code, "claude_budget_cap")
 
     def test_a_series_correction_in_a_story_run_repairs_like_its_review(self):
         """Until 2026-11-01 a story run's series correction called the writing prompt, which reads a teaching design
@@ -867,6 +929,32 @@ class SessionBoundaryTests(ScriptProjectCase):
         self.assertEqual(carried_runs(self.root, inputs["revision"]), [self.root / "runs" / first.run_id])
         self.assertEqual(carried_runs(self.root, None), [])
 
+    def test_a_citation_older_material_lacks_does_not_write_the_episode_again(self):
+        """The commands' context names a provided work's citation since 2026-12-23. The material a session is signed by
+        does not, so an episode accepted before still stands for the same task."""
+        root = self.root.resolve()
+        _, dossier, _, sources, given = load_research(root, self.config)
+        dossier.assembled = True
+        plan, work = example_plan(), root / "runs/run_story"
+
+        def built(index):
+            return material(SimpleNamespace(root=root, work=work, config=self.config, dossier=dossier, context=given,
+                                            sources=index, style_notes="", story_for=lambda entry: []), plan, plan.episodes[0])
+        before, _ = built(sources)
+        citation = "Kuran: Private Truths, Public Lies (1995)"
+        now, context = built(sources.model_copy(update={"sources": [
+            source.model_copy(update={"citation": citation, "title": "Another title"}) for source in sources.sources]}))
+        self.assertTrue(before["sections"])
+        self.assertEqual({row["citation"] for row in context["sources"]}, {citation})
+        folder, task = work / "story/ep_001", "The task as it read then."
+        write_json(folder / "material.json", before)
+        (folder / "TASK.md").write_text(task, encoding="utf-8")
+        changed = {**now, "sections": [{**now["sections"][0], "text": "Another passage."}, *now["sections"][1:]]}
+        for version in LEGACY_SESSION_VERSIONS:
+            signed = digest({"version": version, "input": "inputs", "material": before, "task": task})
+            self.assertTrue(same_task(folder, signed, "inputs", now), version)
+            self.assertFalse(same_task(folder, signed, "inputs", changed), version)
+
 
 def fixtures_script():
     from tests.script_fixtures import example_script
@@ -937,8 +1025,7 @@ class SessionUnitTests(unittest.TestCase):
         """Before, the editor knew neither the floor nor the material, so it asked for cuts the floor then refilled and
         for scenes the material lacked; and every failed critique call counted against the four."""
         from podcast_automate.prompts import instructions
-        from podcast_automate.story_agent import CRITIQUE_VERSION, CritiqueScores, Scale, counted_critiques, \
-            serve_critiques
+        from podcast_automate.story_agent import counted_critiques
         requests = self.folder / "requests"
         requests.mkdir()
         write_json(requests / "critique_1.json", {"draft": self.turns(2, 7, 1).model_dump_json()})
@@ -968,13 +1055,178 @@ class SessionUnitTests(unittest.TestCase):
         serve_critiques(pipeline, self.folder, context, story)
         self.assertIn("refused", json.loads((requests / "critique_3.answer.json").read_text(encoding="utf-8")))
 
+    def critic(self, *scores):
+        """A pipeline whose editor rates one draft after the other with ``scores`` on all three scales; and its calls."""
+        asked, left = [], list(scores)
+
+        def invoke(prompt, schema, version):
+            asked.append((json.loads(prompt.splitlines()[-1]), version, prompt))
+            scale = Scale(score=left.pop(0), reason="Trägt.")
+            return StoryCritique(scores=CritiqueScores(tension=scale, interest=scale, storytelling=scale),
+                                 keeps_from_10=[CritiquePoint(segment_ids=["t000"], problem=f"Zu lang {len(asked)}.",
+                                                              fix="Kürzen.")])
+        return SimpleNamespace(config=SimpleNamespace(audience_level="Erwachsene"), invoke=invoke), asked
+
+    def ask(self, pipeline, draft, rated, allowed=4):
+        """One critique request of a session, answered by the run."""
+        requests = self.folder / "requests"
+        requests.mkdir(exist_ok=True)
+        request = requests / f"critique_{len(list(requests.glob('*.answer.json'))) + 1}.json"
+        write_json(request, {"draft": draft.model_dump_json()})
+        serve_critiques(pipeline, self.folder, {"critiques": allowed}, None, rated)
+        return json.loads(request.with_suffix(".answer.json").read_text(encoding="utf-8"))
+
+    def test_a_later_critique_knows_the_earlier_ones_and_what_changed(self):
+        """2026-12-23 review: every critique read the script as if for the first time: asked for role-plays, then
+        called them overused (Geld S2 ep_013), and rounds three and four contradicted each other."""
+        pipeline, asked = self.critic(6, 7)
+        first, second = self.turns(4, 40, 1), self.turns(4, 40, 1)
+        second.segments[1].text = "Ganz neu erzählt."
+        second.segments[3].segment_id = "t009"
+        rated = []
+        self.assertNotIn("standing", self.ask(pipeline, first, rated))
+        self.assertNotIn("standing", self.ask(pipeline, second, rated), "the round improved")
+        (one, version_one, prompt_one), (two, version_two, prompt_two) = asked
+        self.assertEqual((version_one, version_two), (CRITIQUE_VERSION, FOLLOWUP_CRITIQUE_VERSION))
+        self.assertNotIn("earlier_critiques", prompt_one, "the calibrated first critique reads as before")
+        self.assertIn("Never ask to undo or cut what an earlier point asked for", prompt_two)
+        self.assertEqual([(row["scores"]["tension"], row["points"][0]["problem"]) for row in two["earlier_critiques"]],
+                         [(6, "Zu lang 1.")])
+        self.assertEqual((two["changed_segments"], two["removed_segments"]), (["t001", "t009"], ["t003"]))
+        self.assertEqual([row["round"] for row in rated_drafts(self.folder)], [1, 2], "kept beside the session's folder")
+
+    def rounds(self, *scores, allowed=4):
+        """A session that asks for one critique more than ``scores`` holds, each time for a draft of its own: the
+        answers, the drafts and the calls."""
+        for path in (self.folder / "requests").glob("*"):
+            path.unlink()
+        pipeline, asked = self.critic(*scores)
+        drafts, rated = [self.turns(4, 40 + number, 1) for number in range(len(scores) + 1)], []
+        return [self.ask(pipeline, draft, rated, allowed) for draft in drafts], drafts, asked
+
+    def best(self):
+        return json.loads((self.folder / "best_draft.json").read_text(encoding="utf-8"))
+
+    def test_a_round_that_did_not_improve_names_the_best_draft_and_two_in_a_row_end_the_critiques(self):
+        """2026-12-23 review: 23 of 67 sessions ended on a draft rated lower than an earlier one of theirs. Ending at
+        the first such round would have cost 17 of them a later, better draft; at the second in a row, few."""
+        answers, drafts, asked = self.rounds(7, 6, 5)
+        self.assertNotIn("standing", answers[0])
+        self.assertIn("best_draft.json holds the best-rated draft (critique 1, 7/7/7)", answers[1]["standing"])
+        self.assertIn("critique.py answers again", answers[1]["standing"])
+        self.assertIn("scores", answers[2], "the round after a miss is answered")
+        self.assertIn("critique.py answers no more: go back to that draft", answers[2]["standing"])
+        self.assertIn("answers no more", answers[3]["refused"])
+        self.assertEqual((self.best(), len(asked)), (drafts[0].model_dump(), 3))
+        # A better round after a miss starts the count again: all four are answered.
+        answers, drafts, asked = self.rounds(7, 6, 8, 7)
+        self.assertNotIn("standing", answers[2])
+        self.assertIn("(critique 3, 8/8/8)", answers[3]["standing"])
+        self.assertIn("answers no more", answers[3]["standing"], "the last critique allowed")
+        self.assertEqual((self.best(), len(asked)), (drafts[2].model_dump(), 4))
+        self.assertIn("at most 4 times", answers[4]["refused"])
+
+    def test_of_equal_ratings_the_later_draft_stays_and_a_cut_sessions_critiques_count(self):
+        answers, drafts, _ = self.rounds(7, 7, 7)
+        self.assertIn("Go on from this draft", answers[1]["standing"])
+        self.assertIn("finish with this draft", answers[2]["standing"])
+        self.assertEqual(self.best(), drafts[2].model_dump(), "it holds the later fixes")
+        # A revision has two critiques: the rule never takes one from it.
+        answers, _, asked = self.rounds(7, 6, allowed=2)
+        self.assertIn("critique.py answers no more: go back to that draft", answers[1]["standing"])
+        self.assertEqual(len(asked), 2)
+        # A repeated session's critiques count with those of the cut one.
+        rated = rated_drafts(self.folder)
+        for path in (self.folder / "requests").glob("*"):
+            path.unlink()
+        self.assertIn("at most 1 times", self.ask(self.critic(8)[0], drafts[0], rated[:1], allowed=1)["refused"])
+
+    def test_the_best_rated_draft_that_passes_is_taken(self):
+        (self.folder / "plan.md").write_text("# Plan\n", encoding="utf-8")
+        context = {"entry": entry().model_dump(), "roles": ["host_a", "host_b"], "assembled": False, "sources": [],
+                   "length": {"minimum_words": 100, "target_words": 130}, "root": str(self.folder), "sections": []}
+        good, worse, short, unrated = (self.turns(4, words, 1) for words in (130, 131, 20, 132))
+
+        def row(number, score, draft):
+            return {"round": number, "scores": {"tension": score, "interest": score, "storytelling": score}, "points": [],
+                    "draft": json.loads(draft.model_dump_json())}
+
+        def taken(final, *rated):
+            (self.folder / "draft.json").write_text(final if isinstance(final, str) else final.model_dump_json(),
+                                                    encoding="utf-8")
+            return accepted_draft(self.folder, list(rated), context)
+        with patch("podcast_automate.story_agent.corpus_sections", return_value=[]):
+            draft, note = taken(worse, row(1, 7, good), row(2, 6, worse))
+            self.assertEqual((draft, note["critique"], note["instead_of"]["critique"]), (good, 1, 2))
+            # A better-rated draft that fails the checks is never taken.
+            self.assertEqual(taken(worse, row(1, 9, short), row(2, 6, worse)), (worse, None))
+            self.assertEqual(taken(good, row(1, 6, worse), row(2, 7, good)), (good, None))
+            self.assertEqual(taken(unrated, row(1, 7, good)), (unrated, None), "changed since its last critique")
+            # A session that ends on a draft the checks refuse, or on none, still leaves the best one that passes.
+            for final in (short, "{"):
+                draft, note = taken(final, row(1, 7, good), row(2, 6, worse))
+                self.assertEqual((draft, note["instead_of"]), (good, "draft.json"))
+            with self.assertRaises(AppError) as caught:
+                taken(short, row(1, 9, short))
+        self.assertEqual(caught.exception.code, "story_agent_failed")
+
+    def test_drafts_and_cut_sessions_of_earlier_versions_stand(self):
+        """A reworded task or a new key in the material must not write an accepted episode again, nor make a cut session
+        start from nothing: the folder's own files prove what the old signature stood for."""
+        work = self.folder.parent.parent
+        task = "The task as it read then.\nPython."
+        data = {"brief": {"language": "de-DE"}, "length": {"minimum_words": 1, "target_words": 2},
+                "findings": [{"id": "f_a", "statement": "Es war so."}]}
+        today = {**data, "findings": [{**data["findings"][0], "not_covered_by_source": ["so"]}]}
+        pipeline = SimpleNamespace(work=work, root=work, input_hash="inputs",
+                                   config=SimpleNamespace(language="de-DE", third_host=None))
+        draft = work / "drafts" / "ep_001.json"
+        write_json(draft, {"text": "Folge"})
+        prepared = []
+
+        def write(version, now, accepted=True):
+            """write_episode over what a session of ``version`` left, accepted or cut; the files a new one starts from."""
+            stamp = digest({"version": version, "input": "inputs", "material": data, "task": task})
+            write_json(self.folder / "material.json", data)
+            (self.folder / "TASK.md").write_text(task, encoding="utf-8")
+            (self.folder / "draft.json").write_text("{}", encoding="utf-8")
+            write_json(commands_folder(self.folder) / "context.json", {"signature": stamp})
+            write_json(draft.with_suffix(".checkpoint.json"), {"input_hash": stamp if accepted else "none",
+                                                               "sha256": file_hash(draft)})
+            with patch("podcast_automate.story_agent.material", return_value=(now, {"rate": 130})), \
+                 patch("podcast_automate.cast.cast_note", return_value=""), \
+                 patch("podcast_automate.story_agent.session_files", return_value={}), \
+                 patch("podcast_automate.story_agent.prepare",
+                       side_effect=lambda *a, **k: prepared.append(sorted(k["files"])) or {}), \
+                 patch("podcast_automate.story_agent.run_agent", side_effect=RuntimeError("a new session")):
+                try:
+                    return write_episode(pipeline, None, entry())
+                except RuntimeError:
+                    return prepared[-1]
+        stands = [draft, draft.with_suffix(".checkpoint.json")]
+        shorter = {**today, "length": {"minimum_words": 1, "target_words": 1}}
+        changed = {**today, "findings": [{"id": "f_a", "statement": "Es war anders."}]}
+        self.assertEqual(write("story_agent.v6-commands", today), stands)
+        # A v5 session's length ignored the pauses; what it follows from is signed with the inputs.
+        self.assertEqual(write("story_agent.v5-audience", shorter), stands)
+        for version, now in (("story_agent.v6-commands", shorter), ("story_agent.v6-commands", changed),
+                             ("story_agent.v0-unknown", today)):
+            self.assertEqual(write(version, now), [], (version, "a new session that starts from nothing"))
+        critiques = commands_folder(self.folder) / "critiques.json"
+        write_json(critiques, [{"round": 1}])
+        self.assertEqual(write("story_agent.v6-commands", today, accepted=False), ["draft.json"], "a cut session goes on")
+        self.assertTrue(critiques.exists(), "and its critiques go on counting")
+        self.assertEqual(write("story_agent.v6-commands", changed, accepted=False), [])
+        self.assertFalse(critiques.exists())
+
     def test_a_timed_out_session_is_stopped_with_its_whole_tree(self):
         hanging = self.folder.parent / "hanging_claude.py"
         hanging.write_text("import json, sys, time\n"
                            "if sys.argv[1:3] == ['auth', 'status']:\n"
                            "    print(json.dumps({'loggedIn': True, 'authMethod': 'claude.ai'}))\n"
                            "    sys.exit(0)\n"
-                           "time.sleep(60)\n", encoding="utf-8")
+                           "if '-p' in sys.argv:\n"
+                           "    time.sleep(60)\n", encoding="utf-8")
         limits = {"model_calls": 10, "search_rounds": 1, "sources": 1}
         pipeline = SimpleNamespace(work=self.folder.parent, text_generation={"provider": "claude_code"},
                                    limits=lambda: ResearchLimits(**limits))
@@ -999,19 +1251,80 @@ class SessionUnitTests(unittest.TestCase):
                         session_access(pipeline, ["claude"])
                     self.assertEqual(caught.exception.code, "authentication_required")
 
-    def test_the_task_names_the_commands_beside_the_folder_and_its_old_text_stays_for_old_drafts(self):
-        from podcast_automate.story_agent import allowed_tools, command_prefix
+    def test_the_task_and_the_allowed_tools_name_the_commands_beside_the_folder(self):
+        from podcast_automate.story_agent import COMMANDS, command_prefix
         prefix = command_prefix(self.folder)
         self.assertEqual(prefix, "../ep_001.commands/")
-        text = task_text("de-DE", 20, commands=prefix)
-        self.assertIn("`python ../ep_001.commands/check.py`", text)
-        self.assertIn("Bash(python ../ep_001.commands/check.py:*)", allowed_tools(prefix))
-        command = session_command(["claude"], commands=prefix)
-        self.assertEqual(command[command.index("--allowedTools") + 1], allowed_tools(prefix))
-        # Without commands the task reads as the sessions before v6 read it, so their drafts stand on resume.
-        legacy = task_text("de-DE", 20, 2, revision=True)
-        self.assertIn("`python check.py`", legacy)
-        self.assertNotIn("../", legacy)
+        text = task_text("de-DE", 20, revision=True, commands=prefix, python="python3")
+        for command in ("check.py", "critique.py", "search.py", "read.py"):
+            self.assertIn(f"`python3 ../ep_001.commands/{command}", text)
+        self.assertNotIn("`python ", text)
+        with patch("podcast_automate.story_agent.interpreter", return_value="python3"):
+            args = session_command(["claude"], folder=self.folder)
+        self.assertEqual(args[args.index("--allowedTools") + 1].split(","),
+                         ["Read(./**)", "Edit(./**)",
+                          *(f"Bash(python3 ../ep_001.commands/{name}.py:*)" for name in COMMANDS)])
+
+    def test_the_file_tools_reach_the_session_folder_only(self):
+        """2026-12-23 review: the allowed tools were the bare names, which allow a file tool every path: the session
+        could read the whole disk, write anywhere the user can and change its own command scripts. Claude Code matches
+        no rule Write(path), Glob(path) or Grep(path): Edit(path) and Read(path) decide for all of them."""
+        from podcast_automate.story_agent import allowed_tools, rule_path
+        args = session_command(["claude"], folder=self.folder, restricted=True)
+        self.assertEqual(allowed_tools("../x/").split(",")[:2], ["Read(./**)", "Edit(./**)"])
+        rules = args[args.index("--allowedTools") + 1].split(",")
+        for tool in ("Read", "Write", "Edit", "Glob", "Grep", "Bash"):
+            self.assertNotIn(tool, rules)
+        self.assertEqual([rule for rule in rules if rule.startswith("Bash") and not rule.startswith("Bash(python ../ep_001")], [])
+        self.assertIn("--restricted", args)
+        self.assertNotIn("--restricted", session_command(["claude"], folder=self.folder))
+        # The second lock names the commands folder itself.
+        denied = json.loads(args[args.index("--settings") + 1])["permissions"]["deny"]
+        self.assertIn(f"Edit({rule_path(commands_folder(self.folder).resolve())}/**)", denied)
+        # A drive reads as //c/, and what a rule or its pattern reads as its own is escaped.
+        self.assertEqual(rule_path(PurePosixPath("/home/a b/p (1)/x[2]")), "//home/a b/p \\(1\\)/x\\\\[2\\\\]")
+        self.assertEqual(rule_path(PureWindowsPath(r"C:\Users\me\p")), "//c/Users/me/p")
+
+    def test_only_a_claude_code_known_to_have_the_restricted_mode_gets_it(self):
+        from podcast_automate.story_agent import restricted_mode
+        cli = self.folder / "cli.py"
+        for answer, expected in (("2.1.293 (Claude Code)", True), ("2.1.292 (Claude Code)", False), ("", False)):
+            cli.write_text(f"print({answer!r})", encoding="utf-8")
+            self.assertEqual(restricted_mode([sys.executable, str(cli)]), expected, answer)
+        self.assertFalse(restricted_mode([str(self.folder / "missing")]))
+
+    def test_the_session_finds_python_and_starts_without_the_users_memory(self):
+        """2026-12-23 review: the task says ``python``, which macOS and most Linux systems do not have; and 101 sessions
+        loaded, some also wrote, the user's own Claude Code notes on the project."""
+        from podcast_automate.story_agent import interpreter, session_environment
+        recording = self.folder.parent / "recording.py"
+        recording.write_text(
+            "import json, os, sys\n"
+            "if sys.argv[1:3] == ['auth', 'status']:\n"
+            "    print(json.dumps({'loggedIn': True, 'authMethod': 'claude.ai'}))\n"
+            "    sys.exit(0)\n"
+            "if '-p' in sys.argv:\n"
+            "    json.dump(dict(os.environ), open('environment.json', 'w', encoding='utf-8'))\n"
+            "print(json.dumps({'result': 'Finished.', 'is_error': False}))\n", encoding="utf-8")
+        limits = {"model_calls": 10, "search_rounds": 1, "sources": 1}
+        pipeline = SimpleNamespace(work=self.folder.parent, text_generation={"provider": "claude_code"},
+                                   limits=lambda: ResearchLimits(**limits))
+        with patch("podcast_automate.claude_code.claude_command", return_value=[sys.executable, str(recording)]):
+            run_agent(pipeline, self.folder, context={"critiques": 1})
+        seen = json.loads((self.folder / "environment.json").read_text(encoding="utf-8"))
+        own = Path(sys.executable).parent
+        self.assertEqual(seen.get("PATH", seen.get("Path")).split(os.pathsep)[0], str(own))
+        self.assertTrue(any((own / (interpreter() + end)).is_file() for end in ("", ".exe")), "the name it is told exists there")
+        self.assertEqual(seen.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY"), "1")
+        self.assertEqual(session_environment({"Path": "x"}), {"Path": os.pathsep.join([str(own), "x"])})
+        with patch("podcast_automate.story_agent.sys.executable", str(self.folder / "python3.13")):
+            self.assertEqual(interpreter(), "python3.13")
+
+    def test_grep_works_in_the_folder_although_the_project_ignores_everything(self):
+        """2026-12-23 review: the task sends the agent to Grep in earlier/, which found nothing: a project folder's
+        .gitignore hides everything, and Claude Code's Grep honours it. An .ignore file outranks it."""
+        prepare(self.folder, material={}, context={}, task="TASK")
+        self.assertEqual((self.folder / ".ignore").read_text(encoding="utf-8").splitlines(), ["!*", "attempts/"])
 
 
 if __name__ == "__main__":

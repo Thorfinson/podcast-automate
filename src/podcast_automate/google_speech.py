@@ -32,6 +32,7 @@ from .openrouter import NoRedirect, refusal_reason
 from .qwen_worker import spoken_settings
 from .speech import (DEFAULT_STYLES, GEMINI_MODEL, GEMINI_MODELS, GEMINI_VOICES, cached_audio, evict, recorded_pcm,
                      shared_throttle, take_defect, throttle, wait_for_throttle)
+from .speech_takes import USAGE_FILE, NoAudio, SpeechUsage, checked_take, in_passage, said_instead, whole_answer
 from .spoken_forms import SpokenForms, spoken_text
 from .storage import digest, file_hash, inside, write_json
 
@@ -183,13 +184,14 @@ def request_body(turns, voices, model, styles=None):
             "response_format": {"type": "audio"}, "generation_config": {"speech_config": speech}}
 
 
-def answer_pcm(data):
-    """The 24 kHz mono 16-bit PCM of an answer: the last audio item of its model output, a base64 WAV."""
+def answer_pcm(data, secret=""):
+    """The 24 kHz mono 16-bit PCM of an answer: the last audio item of its model output, a base64 WAV. An answer
+    without one, for example a refused passage, is NoAudio with what Google said instead."""
     audio = [item for step in (data.get("steps") or []) if isinstance(step, dict) and step.get("type") == "model_output"
              for item in (step.get("content") or []) if isinstance(item, dict) and item.get("type") == "audio"]
     if not audio or not isinstance(audio[-1].get("data"), str):
-        raise AppError("Google lieferte keine Audiodaten, nur Text oder eine leere Antwort. Es wurde nichts gespeichert.",
-                       code="invalid_audio", status="blocked")
+        raise NoAudio("Google lieferte keine Audiodaten, nur Text oder eine leere Antwort. Es wurde nichts gespeichert.",
+                      refusal_reason(said_instead(data), (secret,)))
     try:
         raw = base64.b64decode(audio[-1]["data"], validate=True)
     except ValueError:
@@ -232,6 +234,7 @@ class GoogleSpeech:
         self.timeout = timeout
         self.model = model
         self.throttle_file = throttle_file
+        self.usage = SpeechUsage()
 
     def require_key(self):
         if not self._key.get_secret_value():
@@ -262,13 +265,9 @@ class GoogleSpeech:
         self.require_key()
         started = time.monotonic()
         body = request_body(turns, voices, self.model, styles)
-        pcm = self.request(body, cache)
-        if defect := take_defect(pcm, heard):
-            pcm = self.request(body, cache)
-            if again := take_defect(pcm, heard):
-                raise AppError(f"Gemini lieferte zweimal eine unplausible Aufnahme. Zuerst: {defect} Dann: {again} "
-                               "Fertige Passagen bleiben gespeichert; Fortsetzen nimmt diese Passage neu auf.",
-                               code="invalid_speech", status="blocked")
+        pcm, _ = checked_take(
+            lambda: (self.request(body, cache), {}), lambda pcm, _: take_defect(pcm, heard), self.usage, "Gemini",
+            "Fertige Passagen bleiben gespeichert; Fortsetzen nimmt diese Passage neu auf.")
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=cache) as temporary:
             wav = Path(temporary) / "audio.wav"
@@ -290,7 +289,9 @@ class GoogleSpeech:
             wait_for_throttle(cache, path=self.throttle_file)
             try:
                 with build_opener(NoRedirect()).open(request, timeout=self.timeout) as response:
-                    raw = response.read(RESPONSE_LIMIT + 1)
+                    self.usage.answered(sum(len(item.get("text", "")) for turn in body.get("input", ())
+                                            if isinstance(turn, dict) for item in turn.get("content", ())))
+                    raw = whole_answer(response.read(RESPONSE_LIMIT + 1), response.headers, RESPONSE_LIMIT)
                 break
             except HTTPError as exc:
                 try:
@@ -323,9 +324,9 @@ class GoogleSpeech:
             data = json.loads(raw)
         except (ValueError, UnicodeDecodeError):
             raise AppError("Google lieferte keine lesbare Antwort.", code="invalid_audio", status="blocked") from None
-        pcm = answer_pcm(data if isinstance(data, dict) else {})
+        pcm = answer_pcm(data if isinstance(data, dict) else {}, secret)
         if not pcm or len(pcm) % 2 or not any(pcm):
-            raise AppError("Google lieferte leeres oder ungültiges Audio.", code="invalid_audio", status="blocked")
+            raise NoAudio("Google lieferte leeres oder ungültiges Audio.")
         return pcm
 
 
@@ -363,6 +364,7 @@ def run_google_tts(config, script, root, work, choice, api_key=None, *, table=No
     ``engine`` is a ``parallel_speech.LockedGoogleSpeech`` when episodes record in parallel."""
     engine = engine or GoogleSpeech(api_key, timeout=config.runtime.tts_timeout_seconds, model=choice.model,
                                     throttle_file=shared_throttle(root))
+    engine.usage = SpeechUsage(work / USAGE_FILE)
     spoken = heard_texts(script, table, overrides, expression)
     styles = choice.spoken_styles(config.language)
     passages = plan_passages(script.segments)
@@ -374,12 +376,7 @@ def run_google_tts(config, script, root, work, choice, api_key=None, *, table=No
         try:
             path = engine.synthesize(segments, spoken, choice.voices, config.language, root / CACHE, styles)
         except AppError as exc:
-            if exc.code != "invalid_speech":
-                raise
-            # Named by its segments, so the listener knows which stretch to check (docs/AUDIO.md).
-            span = segments[0].segment_id + (f" bis {segments[-1].segment_id}" if len(segments) > 1 else "")
-            raise AppError(f"Passage {span}: {exc}", code=exc.code, status=exc.status,
-                           details={**exc.details, "segment_ids": [s.segment_id for s in segments]}) from exc
+            raise in_passage(exc, [segment.segment_id for segment in segments], "Passage") from exc
         paths.append(path)
         rows.append({"passage": number, "segment_ids": [segment.segment_id for segment in segments],
                      "path": path.relative_to(root / "cache/audio").as_posix(), "sha256": file_hash(path),

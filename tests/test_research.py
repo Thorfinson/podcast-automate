@@ -335,7 +335,8 @@ class SourceTests(unittest.TestCase):
                 extract(raw, content_type, "page")
 
     def test_unsafe_urls_and_redirects_cannot_fetch_private_hosts(self):
-        for url in ("file:///secret", "https://user:password@example.org", "http://example.org:8080"):
+        for url in ("file:///secret", "https://user:password@example.org", "http://example.org:8080",
+                    "http://[x", "https://example.org:port/a"):
             with self.subTest(url=url), self.assertRaises(AppError):
                 canonical_url(url)
         local = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))]
@@ -456,56 +457,6 @@ def damaged(raw, name="OEBPS/c0.xhtml", *, corrupt=False, encrypted=False, metho
     return bytes(raw)
 
 
-class LegacyArticleParser:
-    """The page reader as it was until 2026-11-14, kept to show that the linear one reads every page alike."""
-
-    @staticmethod
-    def text(page):
-        from html.parser import HTMLParser
-        from podcast_automate.sources import ArticleParser
-
-        class Legacy(HTMLParser):
-            OMIT, BLOCK = ArticleParser.OMIT, ArticleParser.BLOCK
-
-            def __init__(self):
-                super().__init__(convert_charrefs=True)
-                self.stack, self.text, self.main_text, self.title, self.metadata = [], [], [], [], {}
-
-            def handle_starttag(self, tag, attrs):
-                attributes = dict(attrs)
-                if tag == "meta":
-                    key = attributes.get("name", attributes.get("property", "")).lower()
-                    if key and attributes.get("content"):
-                        self.metadata.setdefault(key, []).append(attributes["content"])
-                if tag == "html" and attributes.get("lang"):
-                    self.metadata["language"] = [attributes["lang"]]
-                if tag in self.BLOCK:
-                    self.add_text("\n\n")
-                if tag not in {"meta", "link", "br", "hr", "img", "input", "source", "wbr"}:
-                    self.stack.append(tag)
-
-            def handle_endtag(self, tag):
-                if tag in self.BLOCK:
-                    self.add_text("\n\n")
-                if tag in self.stack:
-                    self.stack = self.stack[:len(self.stack) - 1 - self.stack[::-1].index(tag)]
-
-            def add_text(self, value):
-                if not any(tag in self.OMIT for tag in self.stack):
-                    self.text.append(value)
-                    if "main" in self.stack or "article" in self.stack:
-                        self.main_text.append(value)
-
-            def handle_data(self, data):
-                if "title" in self.stack:
-                    self.title.append(data)
-                if "head" not in self.stack:
-                    self.add_text(data)
-        parser = Legacy()
-        parser.feed(page)
-        return "".join(parser.text), "".join(parser.main_text), "".join(parser.title), parser.metadata
-
-
 class SourceRetrievalTests(unittest.TestCase):
     """The review of 2026-11-14: what a source server or file can do to a research run."""
 
@@ -606,20 +557,26 @@ class SourceRetrievalTests(unittest.TestCase):
                 sources.open_access_copy(candidate, blocked)
         self.assertIs(kept.exception, blocked)
 
-    def test_the_page_reader_reads_pages_without_closing_tags_alike_and_in_linear_time(self):
+    def test_the_page_reader_reads_pages_without_closing_tags_in_linear_time(self):
         import time
         from podcast_automate.sources import ArticleParser
-        pages = [HTML.decode(), "<p>one<p>two<li>three<li>four</ul><div>five</div>",
+        # Each page with its blocks as (text, number of the main part it stands in, in a form) and its title.
+        pages = {"<p>one<p>two<li>three<li>four</ul><div>five</div>":
+                 ([("one", 0, False), ("two", 0, False), ("three", 0, False), ("four", 0, False), ("five", 0, False)], ""),
                  "<html><head><title>T</title><style>x</style></head><body><nav>menu<p>n</nav><main><p>m1<p>m2"
-                 "<script>s</script>after</main><article><p>a</article><p>out</body></html>",
-                 "<body><b><i>x</b> y</i> z<form>f<p>q</form> w<svg><text>t</text></svg> v<template>u</template>",
-                 "<head><title>a<title>b</title>c</head><p>d</p></p></div><title>in body</title><p>e"]
-        for page in pages:
+                 "<script>s</script> after</main><article><p>a</article><p>out</body></html>":
+                 ([("m1", 1, False), ("m2 after", 1, False), ("a", 2, False), ("out", 0, False)], "T"),
+                 "<body><b><i>x</b> y</i> z<form>f<p>q</form>w<svg><text>t</text></svg> v<template>u</template>":
+                 ([("x y z", 0, False), ("f", 0, True), ("q", 0, True), ("w v", 0, False)], ""),
+                 "<head><title>a<title>b</title>c</head><p>d</p></p></div><title>in body</title><p>e":
+                 ([("d", 0, False), ("e", 0, False)], "a<title>b"),
+                 "<head><title>No end of the head</title><p>read all the same": ([("read all the same", 0, False)], "No end of the head")}
+        for page, expected in pages.items():
             parser = ArticleParser()
             parser.feed(page)
+            parser.end_block()
             with self.subTest(page=page[:40]):
-                self.assertEqual(("".join(parser.text), "".join(parser.main_text), "".join(parser.title),
-                                  parser.metadata), LegacyArticleParser.text(page))
+                self.assertEqual(([row[:3] for row in parser.blocks], parser.page_title()), expected)
         # HTML may leave out </p>; 60,000 such paragraphs took minutes, quadratic in the open tags.
         page = "<html><body>" + "".join(f"<p>Paragraph {n} of an ordinary page." for n in range(60_000)) + "</body></html>"
         started = time.monotonic()
@@ -650,7 +607,6 @@ class SourceRetrievalTests(unittest.TestCase):
 
     def test_a_chapter_read_in_steps_reads_as_read_at_once(self):
         import random
-        import re
         from podcast_automate import sources
         pieces = ["<p>", "</p>", "Text &amp; more ", "&eacute;t&eacute; ", "<!-- a < b -->", "<b>bold</b>", "<li>item",
                   "<script>if (a < b) {x}</script>", "<br/>", "word " * 30, "<div class='x'>", "</div>", "&nbsp;",
@@ -660,8 +616,9 @@ class SourceRetrievalTests(unittest.TestCase):
         self.assertGreater(len(markup), 2 * sources.EPUB_FEED_CHARS)
         parser = sources.ArticleParser()
         parser.feed(markup)
+        parser.end_block()
         self.assertEqual(sources.chapter_blocks(markup, 0, 10 ** 9, AppError("x", code="source_too_large")),
-                         re.split(r"\n\s*\n", "".join(parser.text)))
+                         parser.text_blocks(parser.blocks))
 
 
 class ResearchTests(fixtures.ResearchProjectCase):
@@ -734,6 +691,27 @@ class ResearchTests(fixtures.ResearchProjectCase):
             self.assertEqual(run_research(self.root, resume=True, run_id=second.run_id).status, "completed")
             with self.assertRaises(AppError):
                 run_research(self.root, resume=True, run_id=second.run_id, seed_corpus=first.run_id)
+
+    def test_the_search_sees_a_library_document_by_its_own_title_not_the_one_an_older_parser_stored(self):
+        # Until 2026-12-23 a page's title had every icon's title added to it, and the search chose by that.
+        from podcast_automate.sources import load_library
+        seen = []
+
+        def model(prompt, output_type, directory, **kwargs):
+            if output_type is ResearchDiscovery:
+                seen.append(json.loads(prompt.splitlines()[-1]))
+            return self.model(prompt, output_type, directory, **kwargs)
+
+        def older(root, run_id):
+            return {address: document.model_copy(update={"title": document.title + "SearchClose",
+                                                         "extraction_version": "sources.v1"})
+                    for address, document in load_library(root, run_id).items()}
+        with patch("podcast_automate.research.CodexAdapter.structured", side_effect=model):
+            first = run_research(self.root)
+            stored = [document.title for document in load_library(self.root, first.run_id).values()]
+            with patch("podcast_automate.research.load_library", side_effect=older):
+                run_research(self.root, seed_corpus=first.run_id)
+        self.assertEqual([row["title"] for row in seen[1]["library"]], stored[:1])
 
     def test_a_new_version_researches_with_the_old_versions_sources_as_its_library(self):
         """D-168: a new version brings the newest completed research run's sources along; its first run offers them."""

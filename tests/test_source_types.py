@@ -65,13 +65,14 @@ class SourceTypeTests(unittest.TestCase):
         self.assertEqual((is_idea(web), is_idea(post)), (False, True))
         self.assertTrue(is_idea(web.model_copy(update={"url": "", "final_url": ""})), "user material without a URL")
 
-    def test_a_pdf_names_its_own_date_and_a_search_result_date_is_marked_as_such(self):
+    def test_a_pdfs_own_date_counts_when_the_search_gave_none_and_a_search_result_date_is_marked_as_such(self):
+        # A PDF's creation date is often the day of a scan (2026-12-23: 122 of 413 source rows two or more years off).
         with tempfile.TemporaryDirectory() as temporary:
-            dated, _ = import_source(candidate(published_date="2020-01-01"), Path(temporary), "run_x",
+            dated, _ = import_source(candidate(), Path(temporary), "run_x",
                                      downloaded=(pdf("D:20260812093000Z"), "application/pdf", "https://example.org/paper.pdf"))
             guessed, _ = import_source(candidate(url="https://example.org/b.pdf", published_date="2025-03-01"),
                                        Path(temporary), "run_x",
-                                       downloaded=(pdf(), "application/pdf", "https://example.org/b.pdf"))
+                                       downloaded=(pdf("D:20260812093000Z"), "application/pdf", "https://example.org/b.pdf"))
             undated, _ = import_source(candidate(url="https://example.org/c.pdf"), Path(temporary), "run_x",
                                        downloaded=(pdf(), "application/pdf", "https://example.org/c.pdf"))
         self.assertEqual((dated.published_date, dated.date_basis), ("2026-08-12", "document"))

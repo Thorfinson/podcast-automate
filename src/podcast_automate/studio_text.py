@@ -19,6 +19,7 @@ import re
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import datetime, timezone
 from importlib.resources import files
 from pathlib import Path
 
@@ -32,6 +33,9 @@ FALLBACK = "en"
 # A request without Accept-Language (tests, the scheduler, a command-line client) is answered in German, as before.
 NO_HEADER = "de"
 SETTING_FILE = Path(".studio") / "ui.json"
+# The day the Studio learned a second language (D-152).
+CHOICE_SINCE = datetime(2026, 10, 7, tzinfo=timezone.utc)
+RUN_DAY = re.compile(r"run_(\d{8})_")
 PLACEHOLDER = re.compile(r"\{(\w+)\}")
 
 _current: ContextVar[str | None] = ContextVar("studio_ui_language", default=None)
@@ -166,14 +170,26 @@ def setting_path(workspace):
     return Path(workspace) / SETTING_FILE
 
 
-def has_projects(workspace):
-    return any((Path(workspace) / "projects").glob("*/project.yaml"))
+def predates_choice(workspace):
+    """Whether a project of the workspace is from before the interface had a language to choose (CHOICE_SINCE), by the
+    day in a run folder's name or the age of its brief. Until 2026-12-23 any project counted, so ``pla init`` before
+    the first start gave a new user with an English browser a German Studio."""
+    for brief in (Path(workspace) / "projects").glob("*/project.yaml"):
+        try:
+            if brief.stat().st_mtime < CHOICE_SINCE.timestamp():
+                return True
+            days = [match[1] for name in os.listdir(brief.parent / "runs") if (match := RUN_DAY.match(name))]
+        except OSError:
+            continue
+        if days and min(days) < f"{CHOICE_SINCE:%Y%m%d}":
+            return True
+    return False
 
 
 def setting(workspace):
     """The saved choice ("auto", "de" or "en"). It lives in .studio/ui.json, not in the workspace settings: their mere
-    existence switches projects to workspace values. A workspace that had projects before the choice existed keeps
-    German until the user chooses (D-152): current users do not flip to their browser's language."""
+    existence switches projects to workspace values. A workspace whose projects are older than the choice keeps German
+    until the user chooses (D-152, predates_choice): its users do not flip to their browser's language."""
     path = setting_path(workspace)
     try:
         value = json.loads(read_text(path)).get("ui_language")
@@ -181,7 +197,7 @@ def setting(workspace):
         value = None
     if value in SETTINGS:
         return value
-    return "de" if has_projects(workspace) else "auto"
+    return "de" if predates_choice(workspace) else "auto"
 
 
 def save_setting(workspace, value):
@@ -192,9 +208,9 @@ def save_setting(workspace, value):
 
 
 def remember_auto(workspace):
-    """Keep "auto" for a workspace whose first project is being created: the legacy default (setting) must not switch
-    a new user to German once a project exists."""
-    if not setting_path(workspace).exists() and not has_projects(workspace):
+    """Keep "auto" for a workspace that is not older than the choice, when the Studio starts on it and when it creates
+    a project: the legacy default (setting) then never has to look at the projects again."""
+    if not setting_path(workspace).exists() and not predates_choice(workspace):
         write_json(setting_path(workspace), {"ui_language": "auto"})
 
 

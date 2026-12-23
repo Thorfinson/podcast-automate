@@ -17,12 +17,14 @@ import shutil
 import uuid
 from pathlib import Path
 
+from . import attachments
 from .errors import AppError
 from .execution import default_jev_probe
 from .models import RuntimeSettings, TopicBrief, now
 from .music import MUSIC
 from .provided_works import MANIFEST as WORKS_MANIFEST, inventory as provided_inventory
 from .runner import manifest_path
+from .sources import cited_documents, load_library
 from .storage import init_project, inside, read_optional_json, read_yaml, write_json
 
 VERSION_FILE = "version.json"
@@ -91,6 +93,31 @@ def library_run(root: Path) -> str | None:
     return run_id if read_yaml(manifest_path(root, run_id)).get("status") == "completed" else imported_library(root)
 
 
+def removed_uploads(root: Path):
+    """What copytree leaves behind of ``inputs/``: unfinished uploads, lock files, and the text of an attachment the
+    editor removed. The old project keeps that text for the calls that read it (attachments.remove); a new version has
+    made none, and the editor removed it."""
+    kept = {Path(row["path"]).name for row in attachments.inventory(root)}
+
+    def ignored(folder, names):
+        return [name for name in names if name.endswith((".pending", ".lock"))
+                or Path(folder).name == "uploads" and name not in kept]
+    return ignored
+
+
+def name_library(source: Path, building: Path, run_id: str) -> int:
+    """Name the copied library's documents as the searches that found them did (sources.cited_documents): those stand
+    in the old project's run, which does not come along, and the new version's search and script would work with a
+    PDF's file name as its title. Returns how many documents the library offers: the user's own files and a document
+    whose raw file changed are none."""
+    documents = {document.id: document for document in load_library(building, run_id).values()}
+    named = cited_documents(source, documents.values())
+    for document in named:
+        if document is not documents[document.id]:
+            write_json(building / "sources/processed" / run_id / f"{document.id}.json", document.model_dump(mode="json"))
+    return len(documents)
+
+
 def copy_file(source: Path, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, target)
@@ -112,7 +139,7 @@ def create_version(source: Path, *, target: Path | None = None, runtime: Runtime
     try:
         init_project(building, brief)
         if (source / "inputs").is_dir():
-            shutil.copytree(source / "inputs", building / "inputs", ignore=shutil.ignore_patterns("*.pending"))
+            shutil.copytree(source / "inputs", building / "inputs", ignore=removed_uploads(source))
         if (building / WORKS_MANIFEST).is_file():
             # A provided work was named for questions of the old research; the new research plans its own.
             write_json(building / WORKS_MANIFEST,
@@ -144,7 +171,7 @@ def create_version(source: Path, *, target: Path | None = None, runtime: Runtime
             library = {"run_id": run_id,
                        "from_version": version_info(source)["library"].get("from_version") if carried
                        else version_number(source),
-                       "documents": len(list((building / "sources/processed" / run_id).glob("src_*.json")))}
+                       "documents": name_library(source, building, run_id)}
         write_json(building / VERSION_FILE, {"version": number, "lineage": family, "from": source.name,
                                              "created_at": now(), "library": library})
         building.rename(target)

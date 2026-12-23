@@ -38,11 +38,13 @@ else:
     assert not any(k in os.environ for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "OPENROUTER_API_KEY"))
 assert os.environ.get("DISABLE_TELEMETRY") == "1" and os.environ.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") == "1"
 assert os.environ.get("CLAUDE_CODE_MAX_OUTPUT_TOKENS") == "64000"
+# No call loads or writes the user's own Claude Code notes, and none runs at a level its receipt does not name.
+assert os.environ.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY") == "1" and "CLAUDE_CODE_EFFORT_LEVEL" not in os.environ
 args = sys.argv[1:]
 if args == ["auth", "status", "--json"]:
     assert not api, "a call on the key never asks for the login"
-    print(json.dumps({"loggedIn": mode != "logout", "authMethod": "apiKey" if mode == "api" else "claude.ai",
-                      "apiProvider": "firstParty", "subscriptionType": "max", "email": "private@example.org"}))
+    print(json.dumps({"loggedIn": mode != "logout", "authMethod": "apiKey" if mode == "api" else
+                      "oauth_token" if mode == "token" else "claude.ai", "apiProvider": "firstParty", "subscriptionType": "max", "email": "private@example.org"}))
     sys.exit(0)
 if args == ["--version"]:
     # 2.1.92 is the last CLI before Opus 5.5 and xhigh; it must count as too old.
@@ -70,10 +72,17 @@ def emit(event):
     print(json.dumps(event), flush=True)
 def delta(index, kind, **fields):
     emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": index, "delta": {"type": kind, **fields}}})
+if mode == "refused":
+    print("error: unknown option", file=sys.stderr)
+    sys.exit(1)
 emit({"type": "system", "subtype": "init", "model": "claude-opus-5", "session_id": "s", "tools": [],
       **({"apiKeySource": "none" if mode == "keyless" else "ANTHROPIC_API_KEY"} if api else {})})
 if mode == "hang":
     time.sleep(20)
+if mode == "died":
+    # Killed by the system while it answered: model work, and no result line that would name its cost.
+    emit({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "m1"}}})
+    sys.exit(137)
 if mode == "budget":
     emit({"type": "result", "subtype": "error_max_budget_usd", "is_error": True, "num_turns": 1, "total_cost_usd": 12.04,
           "errors": ["Reached maximum budget ($0.001) test-only-secret"], "usage": {}})
@@ -142,6 +151,13 @@ final = {"type": "result", "subtype": "success", "is_error": False, "num_turns":
          "structured_output": structured}
 if mode == "missing":
     del final["structured_output"]
+if mode == "leak":
+    final["result"] = os.environ["ANTHROPIC_API_KEY"]
+if mode == "nel":
+    # JSON leaves U+0085 unescaped inside a text; str.splitlines cuts there.
+    final["structured_output"] = {"reason": "Alpha\u0085Beta"}
+    print(json.dumps(final, ensure_ascii=False), flush=True)
+    sys.exit(0)
 emit(final)
 '''
 
@@ -213,6 +229,40 @@ class ClaudeApiAdapterTests(unittest.TestCase):
             self.assertFalse((self.root / mode / "response.json").exists())
             self.assert_no_key(self.root / mode)
 
+    def test_an_ending_without_a_readable_cost_counts_at_the_estimate_never_as_free(self):
+        """Review 2026-12-23: a CLI that died while it answered, and an answer dropped for the key in it, were booked at
+        0 USD, although the first had run model work and the second named its cost."""
+        from podcast_automate.provider_pool import ended_row
+        for mode, code, state, usd in (("apikey_died", "claude_failed", "unpriced", None),
+                                       ("apikey_leak", "credential_in_response", "priced", 0.0087),
+                                       ("apikey_refused", "claude_failed", "free", None)):
+            # "refused" ends on the CLI's own arguments, before it says that it started.
+            with self.subTest(mode=mode):
+                with self.assertRaises(AppError) as error:
+                    self.call(mode)
+                row = ended_row({}, error=error.exception)
+                self.assertEqual((error.exception.code, row["state"], row["usd"]), (code, state, usd))
+                receipt = json.loads((self.root / mode / "failure.json").read_text(encoding="utf-8"))
+                self.assertEqual(receipt.get("billed_unknown"), True if state == "unpriced" else None)
+                self.assert_no_key(self.root / mode)
+
+    def test_a_call_is_capped_at_the_money_its_run_has_left(self):
+        """Review 2026-12-23: every call might cost 12 USD, whatever the run's money limit had left. A call that uses up
+        the rest stops the run at its limit, which a raise lets go on, not as a call that is too large."""
+        self.adapter.limit_to(None)
+        self.adapter.limit_to(20.0)
+        self.assertEqual((self.adapter.max_budget_usd, self.adapter.money_limited), (12.0, False))
+        self.adapter.limit_to(1.234)
+        args = self.adapter.arguments("{}", search=False)
+        self.assertEqual(args[args.index("--max-budget-usd") + 1], "1.23")
+        with self.assertRaises(AppError) as error:
+            self.call("apikey_budget")
+        self.assertEqual((error.exception.code, error.exception.status, error.exception.details["billed_usd"]),
+                         ("cost_limit_reached", "blocked", 12.04))
+        # A sum the parallel calls have just used up still names an amount the CLI accepts.
+        self.adapter.limit_to(-0.5)
+        self.assertEqual(self.adapter.max_budget_usd, 0.01)
+
     def test_without_a_key_or_with_the_key_in_the_prompt_no_cli_starts(self):
         keyless = ClaudeCodeAdapter(RuntimeSettings(text_timeout_seconds=4), model="claude-opus-5", auth="api_key")
         with patch.dict(os.environ, {}, clear=False), patch("podcast_automate.claude_code.run_process") as process:
@@ -253,7 +303,7 @@ class ClaudeCodeAdapterTests(unittest.TestCase):
 
     def test_subscription_call_streams_structured_output_and_scrubs_api_keys(self):
         with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-only", "ANTHROPIC_AUTH_TOKEN": "test-only",
-                                     "OPENAI_API_KEY": "test-only"}):
+                                     "OPENAI_API_KEY": "test-only", "CLAUDE_CODE_EFFORT_LEVEL": "max"}):
             result, metadata = self.call()
         self.assertEqual(result.reason, "Alpha Beta")
         self.assertEqual(metadata["provider"], "claude_code")
@@ -293,6 +343,22 @@ class ClaudeCodeAdapterTests(unittest.TestCase):
         self.assertEqual(result.reason, "Alpha � Beta")
         self.assertEqual(json.loads((self.root / "surrogate/response.json").read_text(encoding="utf-8")),
                          {"reason": "Alpha � Beta"})
+
+    def test_a_line_separator_inside_an_answer_does_not_cut_its_event(self):
+        with patch.dict(os.environ, {"PLA_CLAUDE_TEST": "nel"}):
+            result, _ = self.call("nel")
+        self.assertEqual(result.reason, "Alpha\u0085Beta")
+
+    def test_the_subscriptions_own_token_counts_as_its_login_and_another_bearer_token_does_not(self):
+        """Review 2026-12-23: CLAUDE_CODE_OAUTH_TOKEN was kept for subscription calls (D-236), but the CLI reports it as
+        "oauth_token", and every call stopped as subscription_required."""
+        with patch.dict(os.environ, {"PLA_CLAUDE_TEST": "token", "CLAUDE_CODE_OAUTH_TOKEN": "test-only"}):
+            self.assertEqual(self.call("token")[0].reason, "Alpha Beta")
+        with patch.dict(os.environ, {"PLA_CLAUDE_TEST": "token"}):
+            os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+            with self.assertRaises(AppError) as error:
+                self.call("other")
+        self.assertEqual(error.exception.code, "subscription_required")
 
     def test_sonnet_5_5_needs_the_cli_that_lists_it(self):
         # CLI 2.1.283 has no catalog entry for Sonnet 5.5; 2.1.284 has (2026-09-29). Opus keeps working with 2.1.283.
@@ -435,6 +501,9 @@ class ClaudeCodeAdapterTests(unittest.TestCase):
         with patch.dict(os.environ, {"PLA_CLAUDE_TEST": "nosearch"}), self.assertRaises(AppError) as error:
             self.call("nosearch", search=True)
         self.assertEqual(error.exception.code, "search_not_observed")
+        # The model worked: without the receipt a resume took the call for one that never ran and gave it back.
+        receipt = json.loads((self.root / "nosearch/failure.json").read_text(encoding="utf-8"))
+        self.assertEqual(receipt["code"], "search_not_observed")
         # Opening a known page without a query is browsing as well; it counts, but not as a search request.
         with patch.dict(os.environ, {"PLA_CLAUDE_TEST": "fetchonly"}):
             _, fetched = self.call("fetchonly", search=True)
@@ -620,6 +689,17 @@ class ClaudeHelperTests(unittest.TestCase):
             script.write_text("// fixture")
             with patch("podcast_automate.claude_code.shutil.which", side_effect=[str(shim), "node.exe"]):
                 self.assertEqual(claude_command(), ["node.exe", str(script)])
+            # The package since it ships a native binary (2.1.357): bin/claude.exe, no cli.js and no node needed.
+            script.unlink()
+            with patch("podcast_automate.claude_code.shutil.which", side_effect=[str(shim), "node.exe"]), \
+                    self.assertRaises(AppError) as error:
+                claude_command()
+            self.assertEqual(error.exception.code, "unsupported_claude_launcher")
+            packaged = script.parent / "bin/claude.exe"
+            packaged.parent.mkdir()
+            packaged.touch()
+            with patch("podcast_automate.claude_code.shutil.which", side_effect=[str(shim), None]):
+                self.assertEqual(claude_command(), [str(packaged)])
             with patch("podcast_automate.claude_code.shutil.which", return_value=None), \
                     patch("podcast_automate.claude_code.Path.home", return_value=home / "missing"):
                 with self.assertRaises(AppError) as error:

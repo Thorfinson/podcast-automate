@@ -23,6 +23,15 @@ DEFAULT_USD_PER_CALL = {
     ("research", "claude-sonnet-5-5"): 0.37, ("research", "claude-opus-5-5"): 0.75,
     ("script", "claude-sonnet-5-5"): 0.83, ("script", "claude-opus-5-5"): 1.17,
 }
+# A story agent's session (story_agent.run_agent) is one billed call that costs many times an ordinary one, so it has
+# its own figure and stays out of every mean per call: the mean ``total_cost_usd`` of the 70 sessions on disk on
+# 2026-12-23 (lowest 10.1, lowest tenth 16.2, median 23.1, highest 37.3). Before, a killed session was counted at the
+# mean of the run's small calls, 0.05 USD with Haiku, and each stop and resume bought another one past the money limit.
+SESSION_USD = 23.5
+# No session starts with less money left than this: nine of ten sessions needed more.
+SESSION_FLOOR_USD = 16.0
+# The prompt versions of a session's rows and receipts from before they carried ``session``.
+SESSION_PROMPT = "story_agent."
 # OpenRouter names the same models in its own namespace.
 MODEL_ALIASES = {"anthropic/claude-sonnet-5.5": "claude-sonnet-5-5", "anthropic/claude-opus-5.5": "claude-opus-5-5"}
 # A run's own mean decides once this many of its calls were priced.
@@ -61,6 +70,18 @@ def fallback_usd(model):
     return max(values) if values else assumed_usd(None, model)
 
 
+def is_session(record):
+    """Whether a billing row or a call receipt is a story agent's session."""
+    return record.get("session") is True or str(record.get("prompt_version") or "").startswith(SESSION_PROMPT)
+
+
+def session_usd(row):
+    """The money a session without a reported cost is counted at: SESSION_USD, at most the cap it was given."""
+    cap = row.get("cap_usd")
+    known = isinstance(cap, (int, float)) and not isinstance(cap, bool) and cap > 0
+    return min(SESSION_USD, cap) if known else SESSION_USD
+
+
 def call_usd(metadata):
     """The money a call's receipt names: the billed amount, else Claude Code's value of a subscription call."""
     for key in ("separately_billed_cost", "reported_cost_usd"):
@@ -72,15 +93,15 @@ def call_usd(metadata):
 
 @lru_cache(maxsize=64)
 def _run_mean(work: str, model: str):
-    """Mean money per answered call of one finished run with this model; read once per process, since a completed
-    run's calls no longer change."""
+    """Mean money per answered call of one finished run with this model, its story sessions left out; read once per
+    process, since a completed run's calls no longer change."""
     total, count = 0.0, 0
     for path in Path(work).glob("calls/call_*/metadata.json"):
         try:
             metadata = json.loads(read_text(path))
         except (OSError, ValueError):
             continue
-        if canonical(metadata.get("requested_model")) != model:
+        if is_session(metadata) or canonical(metadata.get("requested_model")) != model:
             continue
         usd = call_usd(metadata)
         if usd is not None:
@@ -134,22 +155,26 @@ def spent_usd(budget):
     return round(budget.get("billed_usd", 0.0) + budget.get("estimated_usd", 0.0) + budget.get("external_usd", 0.0), 4)
 
 
-def cost_view(root: Path, work: Path, kind, model, limit, expected_calls, budget=None):
-    """The money block of a billed run's projection; deterministic, so a resume rewrites it unchanged."""
+def cost_view(root: Path, work: Path, kind, model, limit, expected_calls, budget=None, sessions=0):
+    """The money block of a billed run's projection; deterministic, so a resume rewrites it unchanged. ``sessions`` are
+    the story sessions still expected beside ``expected_calls``, billed at their own figure (SESSION_USD)."""
     budget = budget or {}
     usd, source = per_call_usd(root, work, kind, model, budget)
     spent = spent_usd(budget)
-    expected = round(usd * max(0, expected_calls), 2) if usd is not None else None
+    expected = round(usd * max(0, expected_calls) + SESSION_USD * max(0, sessions), 2) if usd is not None else None
     return {"limit_usd": limit, "spent_usd": spent, "per_call_usd": round(usd, 4) if usd is not None else None,
             "per_call_source": source, "expected_remaining_usd": expected,
             "expected_total_usd": round(spent + expected, 2) if expected is not None else None,
             "unpriced_attempts": budget.get("unpriced_attempts", 0),
+            **({"sessions": sessions, "per_session_usd": SESSION_USD} if sessions > 0 else {}),
             "feasible": limit is None or expected is None or spent + expected <= limit,
             "table_measured_on": COST_TABLE_MEASURED_ON.isoformat()}
 
 
-def money_view(root, work: Path, kind, limits, expected_calls):
-    """The money block of a run's projection, or None for a run no key pays for (its projection stays as it was)."""
+def money_view(root, work: Path, kind, limits, expected_calls, sessions=0):
+    """The money block of a run's projection, or None for a run no key pays for (its projection stays as it was).
+    ``sessions``, the story sessions still expected, cost money only on the Anthropic key; on OpenRouter they run on the
+    subscription."""
     from .run_budget import run_text_generation
     from .storage import read_optional_json
     from .text_settings import BILLED_TEXT_PROVIDERS
@@ -162,5 +187,6 @@ def money_view(root, work: Path, kind, limits, expected_calls):
         return None
     budget = read_optional_json(work / "budget.json", {}) or {}
     return cost_view(Path(root) if root is not None else work.parent.parent, work, kind, selection.get("model"),
-                     getattr(limits, "cost_usd", None), expected_calls, budget)
+                     getattr(limits, "cost_usd", None), expected_calls, budget,
+                     sessions if selection.get("provider") == "claude_api" else 0)
 

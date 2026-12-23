@@ -2,7 +2,7 @@
 title: Configuration
 doc_type: configuration
 status: current
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-23
 covers:
   - src/podcast_automate/studio_settings.py
   - src/podcast_automate/studio_text.py
@@ -54,10 +54,10 @@ is optional:
 | `depth_request` | A default text that asks for depth built from the ground up, one worked example, no formulas and no repeated definitions | Desired depth and explanatory focus; independent of listening time |
 | `focus_questions`, `excluded_topics` | `[]` | Desired focus and boundaries |
 | `seed_people`, `seed_urls`, `local_sources` | `[]` | Optional research entry points. People need an evidenced attribution to a source; local sources must lie inside the project folder ([Local files](SECURITY.md#local-files)) |
-| `target_total_minutes` | `null` | Optional, explicit planning wish (`pla init --total-minutes`, no default); no implicit total limit ([Episode and series length](BUSINESS_LOGIC.md#episode-and-series-length)). A trial project has at most 20 (`trial.TRIAL_MINUTES`; unset means 20) |
+| `target_total_minutes` | `null` | Optional, explicit planning wish (`pla init --total-minutes`, no default); no implicit total limit ([Episode and series length](BUSINESS_LOGIC.md#episode-and-series-length)). `pla init --trial` and the Studio write at most 20 for a trial project (`trial.TRIAL_MINUTES`; unset means 20); setting `trial: true` by hand caps the limits, not these minutes |
 | `max_episode_minutes` | `30`, fixed | Unused since 2026-10-04 (one episode is one MP3); kept for the project hash of existing runs: [Episode and series length](BUSINESS_LOGIC.md#episode-and-series-length) |
 | `research_limits` | `search_rounds`, `sources`, `model_calls`; `cost_usd` unset | Limits per run, not on the series' scope; defaults and what happens at a limit: [Budgets](BUSINESS_LOGIC.md#budgets). `cost_usd` is the money limit in USD per run (above 0, at most 100 000; no default), required for a text model billed to a key ([Money limit](BUSINESS_LOGIC.md#money-limit)). Operational like `runtime`; the workspace settings replace it, and a trial project caps each limit ([Trial project](BUSINESS_LOGIC.md#trial-project)) |
-| `text_backend` | `codex_cli` | CLI default text adapter: `codex_cli`, `claude_code` or `auto` (why: D-014); the Studio's choice is in the [Studio settings](#studio-settings) |
+| `text_backend` | `codex_cli` | CLI default text adapter: `codex_cli`, `claude_code` or `auto` (why: D-014). `pla init` writes `auto`; a file without the field means `codex_cli`. `pla script`, `pla series-review` and a new `pla research` follow it without `--backend`; the Studio's choice is in the [Studio settings](#studio-settings) |
 | `tts_backend` | `qwen3_local` | CLI default speech adapter; the Studio's audio choice is in the [Studio settings](#studio-settings) |
 | `voice_profile` | `{"host_a": "Ryan", "host_b": "Serena"}` | The persistent Qwen voices of the two hosts; two different voices are required |
 | `host_names` | `null` | Optional names the hosts use for each other ([Host names and style notes](SCRIPTS.md#host-names-and-style-notes)) |
@@ -152,8 +152,10 @@ draft and its hash.
 | `auto` | Follows the browser's `Accept-Language`, q-values included: German or English, whichever ranks higher; English when the header names neither, German for a request without the header (`studio_text.resolve`) |
 | `de`, `en` | Always German or always English |
 
-- Without `ui.json`, a workspace that already has projects stays German (`de`), so its users do not flip to their
-  browser's language; an empty workspace counts as `auto`, and creating its first project writes `auto`
+- Without `ui.json`, a workspace with a project from before the choice existed (`studio_text.CHOICE_SINCE`, 2026-10-07)
+  stays German (`de`), so its users do not flip to their browser's language. A project's age is the day in a run
+  folder's name or the change date of its `project.yaml` (`studio_text.predates_choice`). Every other workspace counts
+  as `auto`, also one whose first project came from `pla init`; the first start of the Studio writes `auto`
   (`studio_text.remember_auto`).
 - The interface language changes no project file and no export: exports follow the project's content language
   (`language` in the [Project brief](#project-brief); why: D-153).
@@ -170,6 +172,7 @@ Variables you can set. What the adapters set or remove for the CLIs they start i
 | `GEMINI_API_KEY` | Google key for Gemini speech through Google and the conversation samples, when none was entered in the Studio; handling rules: [Google key in the Studio](SECURITY.md#google-key-in-the-studio) | `google_speech.GoogleSpeech`, `studio.py`, `logs.scrub` |
 | `ANTHROPIC_API_KEY` | Anthropic key for Claude on your API key (`claude_api`), when none was entered in the Studio or after `--api-key`; checked by `pla doctor` (`claude_api`). Never handed to a subscription call; handling rules: [Anthropic key in the Studio](SECURITY.md#anthropic-key-in-the-studio) | `claude_code.ClaudeCodeAdapter`, `doctor.claude_api_check`, `studio.py`, `logs.scrub` |
 | `PERPLEXITY_API_KEY` | Perplexity key for the web search through Perplexity, when none was entered in the Studio; the only source of the key for `pla research` and `pla script` with `--web-search perplexity`; reported by `pla doctor` (`perplexity_search`). Handling rules: [Perplexity key in the Studio](SECURITY.md#perplexity-key-in-the-studio) | `web_search.PerplexitySearch`, `doctor.inspect`, `studio.py`, `logs.scrub` |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code's own variable for a long-lived token of your Claude subscription (`claude setup-token`). While it is set, a login the CLI reports as `oauth_token` counts as the subscription; the token itself is only passed on to the CLI | `claude_code.subscription_login` |
 | `PLA_SUBSCRIPTIONS_STORE` | Path of the quota store instead of `~/.podcast-automate/subscriptions.json`; the tests set it so they never write to `~/.podcast-automate` | `subscriptions.store_path` |
 | `PLA_KEEP_AWAKE` | `0` stops worker processes, and the Studio server while a stopped run waits for its automatic resume (D-239), from keeping the computer awake; a set `CI` does the same ([Stopping and resuming](STUDIO.md#stopping-and-resuming)) | `studio_worker.keep_awake`, `studio.py` |
 | `PLA_UNPAYWALL_EMAIL` | Contact address that enables Unpaywall in the search for a free copy of a work whose own address refused the download, where the Studio's settings give none (**Contact address for Unpaywall** („Kontaktadresse für Unpaywall“), `studio_settings.unpaywall_email`) | `sources.unpaywall_copies` |

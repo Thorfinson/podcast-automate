@@ -2,7 +2,7 @@
 title: Operations
 doc_type: operations
 status: current
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-23
 covers:
   - scripts/setup.sh
   - scripts/setup-ffmpeg.ps1
@@ -47,7 +47,7 @@ on macOS and Linux. All commands: [Commands](PRODUCT.md#commands); in daily use 
 | Make a podcast again with the current pipeline | "Start a new version" („Neue Version anlegen“) in its overview card's ⋯ menu or `pla new-version <project>`; [New versions](STUDIO.md#new-versions) |
 | Check subscriptions and quota | `pla doctor --skip-tts`, `pla quota`; [Check the subscriptions](#check-the-subscriptions) |
 | Set the OpenRouter key | Studio key field, `--api-key` or `OPENROUTER_API_KEY`; [Secrets and keys](SECURITY.md#secrets-and-keys) |
-| Run without a subscription | Claude Code with your Anthropic API key, or an OpenRouter model with the Perplexity search, each with a money limit; [Claude on your Anthropic API key](#claude-on-your-anthropic-api-key), [Research with OpenRouter and Perplexity](#research-with-openrouter-and-perplexity) |
+| Run without a subscription | Claude Code with your Anthropic API key for everything, with a money limit; [Claude on your Anthropic API key](#claude-on-your-anthropic-api-key). The research alone also runs on an OpenRouter model with the Perplexity search; [Research with OpenRouter and Perplexity](#research-with-openrouter-and-perplexity) |
 | Set or raise a run's money limit | Settings "Money limit per run in USD" („Kostengrenze je Lauf in USD“), the hold card's offer or `pla approve <project> --cost-usd N`; [Money limit](BUSINESS_LOGIC.md#money-limit) |
 | Watch progress | `pla status <project>` in a second terminal; [Logs and diagnosis](#logs-and-diagnosis) |
 | Resume a run | **Resume** („Fortsetzen“) or `pla resume <project> [--run-id <run_id>]`; [Runs, resume and input binding](BUSINESS_LOGIC.md#runs-resume-and-input-binding) |
@@ -82,7 +82,8 @@ are written by Claude Code's story agent, which needs the Claude subscription's 
 
 The Studio creates projects itself, so the command line needs no project to start. On the command line, `pla init`
 creates one, `--language` sets the language of the series (`de-DE`, the default, or `en-US`), and `--trial` makes it a
-[trial project](BUSINESS_LOGIC.md#trial-project):
+[trial project](BUSINESS_LOGIC.md#trial-project). A new project chooses its text provider automatically (Claude, else
+Codex; `text_backend: auto`) wherever a command names no `--backend`:
 
 ```powershell
 .\.venv\Scripts\pla.exe init .\projects\rainbow --trial --language en-US
@@ -146,10 +147,11 @@ least 2.1.280 and Sonnet 5.5 2.1.284 (`claude_code.MINIMUM_CLI_VERSION`, `MODEL_
 
 ## Check the subscriptions
 
-Web research and every text call that does not go to OpenRouter need at least one logged-in subscription, Codex CLI
-with a ChatGPT subscription or Claude Code with a Claude subscription, or Claude Code on your own Anthropic API key
-([below](#claude-on-your-anthropic-api-key)); an OpenRouter model needs none of them when the run searches through
-Perplexity ([below](#research-with-openrouter-and-perplexity)). Choice between them and quota pauses:
+**Writing the scripts always needs Claude Code**, logged in with a Claude subscription, or on your own Anthropic API
+key in a run whose text model is Claude on that key ([below](#claude-on-your-anthropic-api-key)). Research, planning
+and reviews need one text access of any kind: that same Claude access, Codex CLI with a ChatGPT subscription, or an
+OpenRouter key, whose research searches through Perplexity ([below](#research-with-openrouter-and-perplexity)).
+Choice between the subscriptions and quota pauses:
 [Text providers and model selection](BUSINESS_LOGIC.md#text-providers-and-model-selection); login rules:
 [Subscription logins](SECURITY.md#subscription-logins).
 
@@ -215,9 +217,12 @@ amounts the application counts are Claude Code's own estimate ([GOTCHAS](GOTCHAS
 
 ### Research with OpenRouter and Perplexity
 
-Without any subscription and without Claude Code, an OpenRouter model can do all the text work, research included,
-when the run searches the web through Perplexity's Search API (why: D-151). OpenRouter bills the model calls,
-Perplexity every search request:
+An OpenRouter model can do the whole research without any subscription and without Claude Code, when the run searches
+the web through Perplexity's Search API (why: D-151). In a script run it plans, prepares and reviews, but **it does not
+write**: Claude Code writes the episodes, and an OpenRouter run starts it on your Claude subscription, never on an
+Anthropic key. Without that login a script run stops before its first paid call (`authentication_required`). If you
+have no subscription, do the research here and start the script run with `--backend claude_api`
+([above](#claude-on-your-anthropic-api-key)). OpenRouter bills the model calls, Perplexity every search request:
 
 1. Give the Studio the **OpenRouter key** („OpenRouter-Key“) and the **Perplexity key** („Perplexity-Key“) on the settings page (kept in the
    credential store), or set `OPENROUTER_API_KEY` and `PERPLEXITY_API_KEY` in the environment of the Studio or of
@@ -233,15 +238,16 @@ Perplexity every search request:
 .\.venv\Scripts\pla.exe script .\projects\energy-models --backend openrouter --model deepseek/deepseek-v4.1-flash --web-search perplexity --api-key
 ```
 
-`--api-key` asks for the OpenRouter key hidden; the Perplexity key comes from `PERPLEXITY_API_KEY`. A resume keeps the
-run's web search. `pla doctor` counts this setup as ready through its `openrouter_text` check; its
-`perplexity_search` line only says whether a Perplexity key is set. Whether the Perplexity search finds sources as good
-as a model's own search is still open (V-36).
+The second command needs `claude auth login` as well. `--api-key` asks for the OpenRouter key hidden; the Perplexity
+key comes from `PERPLEXITY_API_KEY`. A resume keeps the run's web search. `pla doctor` shows the key in its
+`openrouter_text` line and whether scripts can be written in its `story_writer` line, and calls the installation not
+ready without the latter; its `perplexity_search` line only says whether a Perplexity key is set. Whether the
+Perplexity search finds sources as good as a model's own search is still open (V-36).
 
 ### Quota and installation check
 
-`pla quota` makes no model call. It shows the Codex window in percent with its reset time and the Claude state (login,
-and a noted block if there is one).
+`pla quota [<project>]` makes no model call. It shows the Codex window in percent with its reset time and the Claude
+state (login, and a noted block if there is one); with a project it uses that project's `runtime.codex_executable`.
 
 `pla doctor [<project>] [--skip-tts]` checks without a model call:
 
@@ -252,6 +258,7 @@ and a noted block if there is one).
 - the Codex and Claude logins and the quota of both subscriptions,
 - Claude on the API key (`claude_api`): `ANTHROPIC_API_KEY` is set and Claude Code is recent enough; it makes no
   model call, so whether Anthropic accepts the key shows only at the first billed call,
+- whether scripts can be written (`story_writer`): the Claude login or Claude on the API key above is usable,
 - an OpenRouter key for text (`openrouter_text`): whether `OPENROUTER_API_KEY` is set; it makes no request,
 - the web search through Perplexity (`perplexity_search`, informational, never blocks readiness): whether
   `PERPLEXITY_API_KEY` is set; it makes no request,
@@ -260,11 +267,12 @@ and a noted block if there is one).
 
 Without `--json` it prints one line per check, `OK` or `MISSING`, then its name and its detail, in English except
 where a detail is a message of a pipeline module (why: D-156).
-The installation is ready when every technical check passes and at least one text access is usable: a subscription
-login, Claude on the API key or an OpenRouter key (`doctor.readiness`, `doctor.TEXT_ACCESS`). `--skip-tts` skips only
-local Qwen, for example when you record with Gemini. `doctor` produces no audio; research needs a subscription, Claude
-on the API key or, with an OpenRouter model, the Perplexity search, whatever the audio provider. In the Studio,
-"Check connections" („Verbindungen prüfen“) also counts the keys entered on the settings page.
+The installation is ready when every technical check passes, scripts can be written, and at least one text access is
+usable: a subscription login, Claude on the API key or an OpenRouter key (`doctor.readiness`, `doctor.TEXT_ACCESS`).
+With Codex or OpenRouter alone it is not ready, although research works. `--skip-tts` skips only local Qwen, for
+example when you record with Gemini. `doctor` produces no audio; research needs a subscription, Claude on the API key
+or, with an OpenRouter model, the Perplexity search, whatever the audio provider. In the Studio, "Check connections"
+(„Verbindungen prüfen“) also counts the keys entered on the settings page.
 
 ### Where the CLIs are found
 
@@ -276,8 +284,7 @@ double-clicked Studio needs no reinstall; its ChatGPT login is checked separatel
 written.
 
 On macOS and Linux, the Studio starter and `scripts/setup.sh` also add `~/.local/bin`, `/opt/homebrew/bin` and
-`/usr/local/bin` to `PATH`. One usable subscription, or Claude on the API key, is enough for research and planning;
-writing the scripts needs Claude, on the subscription or the API key.
+`/usr/local/bin` to `PATH`.
 
 ## Install on macOS and Linux
 
@@ -344,7 +351,7 @@ AMD PyTorch. The target computer has Windows 11 Pro, an RX 9070 XT and driver 32
 [AMD installation guide and driver requirements](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/install/installrad/windows/install-pytorch.html)
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-qwen.ps1 -ProjectDir .\projects\windows-pilot
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-qwen.ps1 -ProjectDir .\projects\energy-models
 ```
 
 The setup:
@@ -396,7 +403,7 @@ instead of quietly continuing an old run ([Runs, resume and input binding](BUSIN
 Then check the environment:
 
 ```powershell
-.\.venv\Scripts\pla.exe doctor .\projects\windows-pilot --json
+.\.venv\Scripts\pla.exe doctor .\projects\energy-models --json
 ```
 
 `doctor` shows the packages of the TTS environment, the GPU PyTorch detects and, where present, the HIP version. It
@@ -451,8 +458,8 @@ The setting is saved locally in `.studio/tts-runtime.json` (installed package ve
 `.studio/tts-requirements-installed.txt`) and used for new Studio projects. For an existing project under `projects/`:
 
 ```sh
-.venv/bin/python scripts/setup-qwen.py --device mps --project projects/mein-projekt
-.venv/bin/pla doctor projects/mein-projekt
+.venv/bin/python scripts/setup-qwen.py --device mps --project projects/energy-models
+.venv/bin/pla doctor projects/energy-models
 ```
 
 The previous project configuration is saved first (`reports/project-before-qwen.yaml`). A project with a running job
@@ -471,15 +478,15 @@ With FFmpeg set up ([FFmpeg](#ffmpeg)), in each new PowerShell window:
 ```powershell
 $ffmpegBin = (Resolve-Path .\tools\ffmpeg\bin).Path
 $env:PATH = "$ffmpegBin;$env:PATH"
-.\.venv\Scripts\pla.exe doctor .\projects\windows-pilot --json
-.\.venv\Scripts\pla.exe audio-probe .\projects\windows-pilot --approve-audio
-.\.venv\Scripts\pla.exe status .\projects\windows-pilot
+.\.venv\Scripts\pla.exe doctor .\projects\energy-models --json
+.\.venv\Scripts\pla.exe audio-probe .\projects\energy-models --approve-audio
+.\.venv\Scripts\pla.exe status .\projects\energy-models
 ```
 
 After an interruption of the same unchanged audio run:
 
 ```powershell
-.\.venv\Scripts\pla.exe resume .\projects\windows-pilot
+.\.venv\Scripts\pla.exe resume .\projects\energy-models
 ```
 
 `resume` keeps the approval of an unchanged audio probe and reuses finished stages and audio segments
@@ -518,13 +525,13 @@ voice_profile:
   host_b: Vivian
 ```
 
-For a direct comparison there are two local projects: `projects/windows-pilot/` in German and
-`projects/windows-pilot-en/` with the English translation. Both currently use Aiden as `host_a` and Vivian as `host_b`,
-the same model revision, seed and pauses; the original dialogue samples were spoken by Ryan and Serena. The texts cover
-the same content; speaking pace and duration can differ by language.
+To hear both, create a second project in the other language with the same voices, model and seed; the topic does not
+matter, since the dialogue is bundled. The texts cover the same content; speaking pace and duration can differ by
+language.
 
 ```powershell
-.\.venv\Scripts\pla.exe audio-probe .\projects\windows-pilot-en --approve-audio
+.\.venv\Scripts\pla.exe init .\projects\energy-models-de --topic "Energiebasierte Modelle" --language de-DE
+.\.venv\Scripts\pla.exe audio-probe .\projects\energy-models-de --approve-audio
 ```
 
 A changed language or voice needs a new `audio-probe` run. The language choice affects the voice sample only, not
@@ -540,7 +547,7 @@ given project and does not change its voice configuration.
 With FFmpeg on the current PATH:
 
 ```powershell
-.\.venv\Scripts\python.exe .\scripts\generate-voice-samples.py --project-dir .\projects\windows-pilot
+.\.venv\Scripts\python.exe .\scripts\generate-voice-samples.py --project-dir .\projects\energy-models
 ```
 
 The results go to `projects/voice-samples/`: a generated listening index with the single files and time marks
@@ -669,10 +676,12 @@ semantic; the first public release is 0.2.0.
 
 The workflow then, each step only after the previous one passed:
 
-- checks that the tag equals `v` plus the version in `pyproject.toml` and that `CHANGELOG.md` has a `## [X.Y.Z]`
-  section with content;
+- checks that the tagged commit is on `main`, that the tag equals `v` plus the version in `pyproject.toml` and that
+  `CHANGELOG.md` has a `## [X.Y.Z]` section with content;
+- runs the same lint checks as `lint` in `tests.yml`;
 - builds the sdist and the wheel (`python -m build`), checks them with `twine check --strict` and checks that the
-  wheel holds every data file of the package (catalogs, prompts, web files);
+  wheel holds every data file of the package (catalogs, prompts, web files). The versions of `build` and `twine` are
+  pinned in the `release` extra of `pyproject.toml`; Dependabot proposes updates, and the dry run tries them;
 - runs both test suites on Linux, macOS and Windows with Python 3.12 and 3.13 against the installed wheel, the Python
   suite in three shards, two on macOS (`scripts/test_shards.py`); every leg first checks
   `ffmpeg -version && ffprobe -version`, so in CI a missing FFmpeg fails the leg (locally the audio tests still skip);

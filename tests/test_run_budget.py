@@ -1,11 +1,14 @@
 import json
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
+from podcast_automate import storage
 from podcast_automate.errors import AppError
 from podcast_automate.models import EpisodeScript
 from podcast_automate.research import reconcile_budget, reserve_call, settle_call, settle_external
-from podcast_automate.run_budget import BudgetApproval, approve_model_call_limit, effective_limits
+from podcast_automate.run_budget import (BudgetApproval, approve_model_call_limit, effective_limits,
+                                         read_budget_approval)
 from podcast_automate.script_budget import calls_per_episode
 from podcast_automate.script_models import ScriptIssue, ScriptReview
 from podcast_automate.scripting import outline_hash, run_script
@@ -49,6 +52,22 @@ class RunBudgetTests(unittest.TestCase):
         with patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=self.fixture.model):
             self.run = run_script(self.root, plan_only=True)
         self.work = self.root / "runs" / self.run.run_id
+
+    def test_an_approval_outlasts_the_instant_its_file_is_replaced(self):
+        # Studio and worker share these receipts: on Windows a read during a rename was taken for a broken receipt.
+        approve_model_call_limit(self.root, self.run.run_id, 120)
+        path, reads, real = self.work / "budget_approval.json", [], Path.read_text
+
+        def held_once(target, *args, **kwargs):
+            if target == path:
+                reads.append(target)
+                if len(reads) == 1:
+                    raise PermissionError(13, "sharing violation")
+            return real(target, *args, **kwargs)
+        with patch.object(storage, "SHARING_VIOLATIONS", True), patch.object(storage.time, "sleep"), \
+                patch.object(Path, "read_text", held_once):
+            self.assertEqual(read_budget_approval(self.work).model_calls, 120)
+        self.assertEqual(len(reads), 2)
 
     def test_raise_resumes_same_approved_run_without_resetting_counts_or_changing_inputs(self):
         plan_hash = outline_hash(self.work)
@@ -420,6 +439,77 @@ class MoneyLimitTests(unittest.TestCase):
         spent = self.budget()
         self.assertEqual((spent["billed_usd"], spent["estimated_usd"], spent["settled"]), (0.5, 0.5, [6]))
         self.assertEqual((self.work / "calls/call_006/billing.json").read_bytes(), before)
+
+    def test_a_session_without_a_reported_cost_counts_at_its_own_figure_and_stays_out_of_the_mean(self):
+        """Review 2026-12-23: a story session on the key that was stopped counted at the mean of the run's small calls,
+        0.05 USD, although a session costs about 20: every stop and resume bought another one past the money limit."""
+        from podcast_automate.cost_estimate import spent_usd
+        session = {"provider": "claude_api", "model": "claude-opus-5-5", "prompt_version": "story_agent.v6-commands"}
+        small = {"provider": "claude_api", "model": "claude-haiku-5-5", "prompt_version": "x.v1"}
+        self.bill(4, [{**small, "state": "priced", "usd": 0.05}] * 12)
+        settle_call(self.work, 4)
+        # Killed with the worker: the row a session from before its ``session`` mark left counts too.
+        self.bill(5, [{**session, "state": "started", "usd": None}])
+        reconcile_budget(self.work)
+        self.assertGreater(spent_usd(self.budget()), 20)
+        # Timed out under a cap the run's money had set: never counted higher than that cap.
+        self.bill(6, [{**session, "session": True, "cap_usd": 17.5, "state": "unpriced", "usd": None}])
+        settle_call(self.work, 6)
+        self.bill(7, [{**session, "session": True, "state": "priced", "usd": 21.0}])
+        settle_call(self.work, 7)
+        # An ordinary attempt without a cost still counts at the ordinary calls' mean, 0.05 USD.
+        self.bill(8, [{**small, "state": "unpriced", "usd": None}])
+        before = self.budget()["estimated_usd"]
+        settle_call(self.work, 8)
+        spent = self.budget()
+        self.assertEqual(round(spent["estimated_usd"] - before, 6), 0.05)
+        self.assertEqual((spent["model_billed_usd"], spent["priced_attempts"], spent["billed_usd"]), (0.6, 12, 21.6))
+        self.assertEqual(before, round(23.5 + 17.5, 6))
+
+    def test_a_session_gets_the_money_left_and_does_not_start_below_its_floor(self):
+        from podcast_automate.research import refund_call, session_money
+        limits = self.baseline.model_copy(update={"cost_usd": 60.0})
+        first = reserve_call(self.work, limits, billed=True)
+        self.assertEqual(session_money(self.work, limits, number=first, cap=40, floor=16), 40)
+        # A second session beside it gets what the first one's grant leaves; a third is refused before it starts.
+        second = reserve_call(self.work, limits, billed=True)
+        self.assertEqual(session_money(self.work, limits, number=second, cap=40, floor=16), 20)
+        third = reserve_call(self.work, limits, billed=True)
+        with self.assertRaises(AppError) as refused:
+            session_money(self.work, limits, number=third, cap=40, floor=16)
+        self.assertEqual((refused.exception.code, refused.exception.status), ("cost_limit_reached", "blocked"))
+        self.assertEqual(refused.exception.details["cost_limit_usd"], 60.0)
+        refund_call(self.work, third)
+        # A grant ends with its session: settled with its money, or refunded.
+        self.bill(first, [{"provider": "claude_api", "session": True, "state": "priced", "usd": 30.0}])
+        settle_call(self.work, first)
+        refund_call(self.work, second)
+        self.assertNotIn("session_grants", self.budget())
+        fourth = reserve_call(self.work, limits, billed=True)
+        self.assertEqual(session_money(self.work, limits, number=fourth, cap=40, floor=16), 30)
+        # A killed session's grant goes with the next resume.
+        reconcile_budget(self.work)
+        self.assertNotIn("session_grants", self.budget())
+
+    def test_a_search_killed_before_its_answer_step_is_refunded_and_an_answered_one_is_not(self):
+        """Review 2026-12-23: a search through Perplexity keeps its first step in search_plan/, and a call killed there
+        kept its charge for good."""
+        def search(name, **files):
+            number = reserve_call(self.work, self.baseline, search=True)
+            for step, content in files.items():
+                write_json(self.work / "calls" / f"call_{number:03d}" / name / f"{step}.json", content)
+            return number
+        planning = search("search_plan", output_schema={}, activity={}, provider_choice={"search": False})
+        requesting = search("search_plan", output_schema={}, response={"queries": ["q"]})
+        refused = search("search_plan", output_schema={}, failure={"code": "rejected_output"})
+        # Perplexity itself failed after the planning step was answered: the call keeps its charge.
+        failed = search("search_plan", output_schema={}, response={"queries": ["q"]})
+        write_json(self.work / "calls" / f"call_{failed:03d}/failure.json", {"code": "perplexity_failed"})
+        self.assertEqual((self.budget()["model_calls"], self.budget()["search_rounds"]), (7, 4))
+        self.assertEqual(reconcile_budget(self.work), [planning, requesting])
+        self.assertEqual((self.budget()["model_calls"], self.budget()["search_rounds"]), (5, 2))
+        self.assertNotIn(refused, self.budget()["refunded"])
+        self.assertEqual(reconcile_budget(self.work), [])
 
     def test_a_subscription_runs_budget_gains_no_money_keys(self):
         write_json(self.work / "calls/call_004/response.json", {})

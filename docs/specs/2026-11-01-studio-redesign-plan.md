@@ -1,7 +1,7 @@
 ---
 title: Studio redesign — three places, the Sendestudio look, light and dark
-status: active
-last_reviewed: 2026-11-14
+status: done
+last_reviewed: 2026-12-23
 ---
 
 # Studio redesign (D-185, D-186)
@@ -9,8 +9,7 @@ last_reviewed: 2026-11-14
 The user accepted the design and layout review of 2026-11-01 in full and chose the look „Sendestudio“ (variant C of
 the design canvas), with a light and a dark theme the viewer can switch.
 
-**Status (2026-11-14): built, and in `main` since 2026-11-01 (0.2.0; CHANGELOG, Changed, „Studio redesign“). Open:
-V-74 and V-75.**
+**Status (2026-12-23): done; only the checks V-74 and V-75 are open ([Verification](#verification)).** **Built, and in `main` since 2026-11-01 (0.2.0; CHANGELOG, Changed, „Studio redesign“).**
 
 ## Decisions
 

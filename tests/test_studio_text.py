@@ -3,9 +3,11 @@ choice, the Studio's own messages and the rule that only the Studio's boundary s
 import ast
 import inspect
 import json
+import os
 import re
 import tempfile
 import unittest
+from datetime import datetime
 from importlib.resources import files
 from pathlib import Path
 from unittest.mock import patch
@@ -54,9 +56,14 @@ class SettingTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.workspace = Path(temp.name).resolve()
 
-    def add_project(self, name="old"):
-        (self.workspace / "projects" / name).mkdir(parents=True)
-        (self.workspace / "projects" / name / "project.yaml").write_text("topic: x\n", encoding="utf-8")
+    def add_project(self, name="old", *, workspace=None, day="2026-09-20"):
+        """A project whose brief was last written on ``day``; by default before the choice existed (D-152)."""
+        brief = (workspace or self.workspace) / "projects" / name / "project.yaml"
+        brief.parent.mkdir(parents=True)
+        brief.write_text("topic: x\n", encoding="utf-8")
+        written = datetime.fromisoformat(day + "T12:00:00+00:00").timestamp()
+        os.utime(brief, (written, written))
+        return brief.parent
 
     def test_a_new_workspace_follows_the_browser_and_one_with_earlier_projects_stays_german(self):
         self.assertEqual(studio_text.setting(self.workspace), "auto")
@@ -64,15 +71,30 @@ class SettingTests(unittest.TestCase):
         self.assertEqual(studio_text.setting(self.workspace), "de", "current users must not flip to their browser's language")
         self.assertFalse(studio_text.setting_path(self.workspace).exists())
 
+    def test_a_project_made_on_the_command_line_before_the_first_start_keeps_the_browsers_language(self):
+        # Review 2026-12-23: ``pla init --language en-US`` before the first start gave an English browser a German Studio.
+        project = self.add_project("fresh", day="2026-12-20")
+        self.assertEqual(studio_text.setting(self.workspace), "auto")
+        (project / "runs/run_20261221_101500_000001_aaaaaaaa").mkdir(parents=True)
+        self.assertEqual(studio_text.setting(self.workspace), "auto")
+        # The server keeps it at its start, so no later look at the projects can change it.
+        studio_text.remember_auto(self.workspace)
+        self.add_project("restored")
+        self.assertEqual(studio_text.setting(self.workspace), "auto")
+
+    def test_an_old_project_saved_since_is_known_by_its_runs(self):
+        project = self.add_project(day="2026-12-20")
+        (project / "runs/run_20260927_101500_000001_aaaaaaaa").mkdir(parents=True)
+        self.assertEqual(studio_text.setting(self.workspace), "de")
+
     def test_the_first_project_of_a_new_workspace_keeps_auto(self):
         studio_text.remember_auto(self.workspace)
         self.add_project("first")
         self.assertEqual(studio_text.setting(self.workspace), "auto")
         self.assertEqual(json.loads(studio_text.setting_path(self.workspace).read_text(encoding="utf-8")), {"ui_language": "auto"})
-        # A workspace with projects but no choice is left to the legacy default.
+        # A workspace with projects from before the choice is left to the legacy default.
         other = self.workspace / "second"
-        (other / "projects/old").mkdir(parents=True)
-        (other / "projects/old/project.yaml").write_text("topic: x\n", encoding="utf-8")
+        self.add_project(workspace=other)
         studio_text.remember_auto(other)
         self.assertFalse(studio_text.setting_path(other).exists())
         self.assertEqual(studio_text.setting(other), "de")
@@ -128,7 +150,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(str(many), "All 3 recording slots are taken. Finish or stop an episode being recorded.")
         self.assertNotEqual(str(one), str(many))
         self.assertEqual(t("server.audio.capacity", count=1),
-                         "Alle 1 Plätze für die Vertonung sind belegt. Eine laufende Folge fertigstellen oder anhalten.")
+                         "Der einzige Platz für die Vertonung ist belegt. Die laufende Folge fertigstellen oder anhalten.")
         self.assertEqual(t("server.request.work_size"), "Das Werk darf höchstens {mb} MB groß sein.",
                          "a missing parameter leaves its placeholder")
         catalogs = {"de": {"both": "Beide"}, "en": {"both": "Both", "only.en": "Only English"}}

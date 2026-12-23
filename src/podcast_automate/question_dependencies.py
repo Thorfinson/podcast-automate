@@ -1,4 +1,4 @@
-"""Prerequisite scheduling and precise invalidation of dependent answers."""
+"""Prerequisite scheduling and the recheck of answers whose prerequisites changed."""
 from .errors import AppError
 from .storage import digest
 
@@ -69,8 +69,7 @@ def prerequisite_answers(task, state):
 
 def prerequisites_current(task, state, verification):
     """Whether ``verification`` was made against today's prerequisites: each one verified or accepted as a gap, and
-    the answers it bound unchanged. The resume checks every verified answer so (question_research.initialise), and
-    keep_spent_answers an answer that comes back after a failed rework."""
+    the answers it bound unchanged (outdated_dependents)."""
     expected = {a["task_id"]: a["answer_hash"] for a in prerequisite_answers(task, state)}
     covered = set(expected) | set(gap_prerequisites(task, state))
     return covered == set(task.depends_on) and (verification or {}).get("prerequisite_hashes", {}) == expected
@@ -136,7 +135,8 @@ def revalidate(row, *, feedback=None, activity="Geänderte Voraussetzung wird ge
         scoped = {f["id"] for f in row["answer"].get("findings", [])
                   if {e["reference"] for e in f.get("evidence", [])} & set(scope_refs)}
         memory = passing_memory(row, scoped) if scoped else None
-    row.update(status="researching", draft_answer=row["answer"], answer=None, step=0, pending=None,
+    # ``extra_steps`` belong to the pass a new attempt began (reopen_task) and end with its step count.
+    row.update(status="researching", draft_answer=row["answer"], answer=None, step=0, extra_steps=0, pending=None,
                no_progress=0, fallbacks=0, outcome=None, answer_locked=False, lock=None, revise_only=False,
                resubmit=digest(row["answer"]) if row.get("answer") else None,
                feedback=list(feedback or [PREREQUISITE_FEEDBACK]), activity=activity,
@@ -157,19 +157,21 @@ def revalidate(row, *, feedback=None, activity="Geänderte Voraussetzung wird ge
     row["revalidations"] = row.get("revalidations", 0) + 1
 
 
-def invalidate_dependents(state, changed):
-    affected = set(changed)
-    while True:
-        new = {t["id"] for t in state["plan"]["tasks"] if set(t.get("depends_on", [])) & affected} - affected
-        if not new:
-            break
-        affected.update(new)
-    dependents = affected - set(changed)
-    tasks = {t["id"]: t for t in state["plan"]["tasks"]}
-    for identifier in dependents:
-        row = state["tasks"][identifier]
-        if row["status"] == "verified":
-            # Scoped by the passages of the prerequisites sent back with it (passing_memory).
-            revalidate(row, scope_refs=prerequisite_refs(
-                state, [dep for dep in tasks[identifier].get("depends_on", []) if dep in affected]))
-    return sorted(affected)
+def prerequisites_ended(task, state):
+    """Whether every prerequisite of ``task`` has its result: verified, or accepted as a gap by the editor."""
+    rows = (state["tasks"][identifier] for identifier in task.depends_on)
+    return all(row["status"] == "verified" or row.get("accepted_gap") for row in rows)
+
+
+def outdated_dependents(tasks, state):
+    """The verified answers whose prerequisites ended with another result than the one they were checked against.
+
+    A question that goes back to work leaves the answers building on it alone until it has its result: a rework that
+    blocks and returns the old answer, or a check that confirms it, changes nothing for them (review 2026-12-23).
+    Before, every direct and indirect dependent was answered and reviewed again as soon as its prerequisite reopened;
+    22 of the 87 reworks of the Asimov run ended with the old answer. question_research.recheck_dependents asks after
+    every pass and before every dossier, and the resume does too. An answer that also builds on a question without a
+    result is not asked about: it would only wait, and with that question open or blocked nothing is finished."""
+    return [task.id for task in tasks if state["tasks"][task.id]["status"] == "verified"
+            and prerequisites_ended(task, state)
+            and not prerequisites_current(task, state, state["tasks"][task.id].get("verification"))]

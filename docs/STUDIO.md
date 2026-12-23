@@ -2,7 +2,7 @@
 title: Studio
 doc_type: frontend
 status: current
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-23
 covers:
   - src/podcast_automate/studio.py
   - src/podcast_automate/studio_worker.py
@@ -29,7 +29,7 @@ The Studio is the local browser interface of podcast-automate. It guides one pro
 table of contents, script work and reading to the recording, and shows what each job is doing and why it stopped. Its
 rules live in [Business logic](BUSINESS_LOGIC.md) and the stage docs [Research](RESEARCH.md), [Scripts](SCRIPTS.md),
 [Teaching](TEACHING.md) and [Audio](AUDIO.md). The Studio speaks German or English
-([Interface language](#interface-language)); this doc quotes its labels in German with an English gloss on first use.
+([Interface language](#interface-language)); this doc quotes its English labels, with the German ones in brackets on first use.
 
 ## Starting the Studio
 
@@ -47,8 +47,13 @@ Or start it with one command:
 
 `--port 8766` chooses another port, `--no-browser` keeps the browser closed. A second double-click opens the running
 Studio. **Quit Studio** („Studio beenden“) at the bottom left stops the local server and pauses its active jobs,
-which stay resumable at the next start. By default only this computer can reach the server (see
-[Studio access](SECURITY.md#studio-access)).
+which stay resumable at the next start; from the click on nothing new starts, neither by you nor by the scheduler
+(`studio_stopping`), and if a job cannot be stopped, the Studio says so and stays open. By default only this computer
+can reach the server (see [Studio access](SECURITY.md#studio-access)).
+
+One port serves one Studio. If the port belongs to the Studio of another folder or to another program, the start ends
+with `port_in_use`, which names that folder and the `--port` to use instead. Until 2026-12-23 a second Studio on
+Windows took the same port beside the first, and its browser window showed and changed the first one's projects.
 
 If the Studio started by double-click on Windows does not find Codex, see
 [Check the subscriptions](OPERATIONS.md#check-the-subscriptions). Once that is fixed, **Resume** („Fortsetzen“)
@@ -90,6 +95,12 @@ A button that cannot be used now is dashed.
 An ElevenLabs voice is named by the account's list. Until the list is loaded the page says "ElevenLabs voice" („ElevenLabs-Stimme“), never
 the voice's id.
 
+A workspace without a project leads with **What you need for your first podcast** („Was du für den ersten Podcast brauchst“): what writes, what assembles
+the recording and what speaks, with links to the speech service and the keys. **Check what is already there** („Prüfen, was schon da ist“) runs the
+[connection check](#choosing-the-text-model) without a project and shows its result in the panel. The page of the
+first new project shows the same panel beside the chat. On a server without the check (`workspace_check` in the
+capabilities) the button is missing.
+
 **Series** shows an approved outline as one row per episode. A row holds:
 - the episode's number, title and chapters (folded);
 - its way in four marks: Plan, Text, Prüfung, Ton;
@@ -129,14 +140,14 @@ first with "Quit Studio" once no job is running, because a running job would be 
 On a phone the layout changes (why: D-185):
 - The places and the settings become a tab bar at the foot of the screen.
 - The page head is one line.
-- The job strip keeps its first line and the stop.
+- The job strip shows its state in full, on at most two lines, with its buttons below.
 - On the reading page the decision ("Your feedback" („Deine Rückmeldung“)) stands above the script.
 
 ## Interface language
 
 The Studio shows its pages and its own messages in German or English, the same for every project of the workspace
 (why: D-152). The choice is automatic, following the browser's language, or fixed to German or English; a workspace
-that had projects before the choice existed stays German until you change it. Where the choice is stored and how
+with a project from before the choice existed (2026-10-07) stays German until you change it. Where the choice is stored and how
 „automatic“ decides: [Interface language](CONFIGURATION.md#interface-language); which texts follow it:
 [Languages](ARCHITECTURE.md#languages).
 
@@ -213,6 +224,14 @@ A project runs through six steps. The navigation groups their pages into the thr
    from the cache (D-231). A three-host project on the workspace's ElevenLabs choice without a third voice opens
    again; none of its recordings counts as current until a third voice is set.
 
+A spoken form set for a sentence that a revision has changed since is not spoken. The reading page marks it
+**no longer fits the text, please check** („passt nicht mehr zum Text, bitte prüfen“), shows the earlier sentence and
+offers **Keep for the new text** („Für den neuen Text behalten“) and **Remove spoken form** („Sprechform entfernen“);
+forms whose passage is gone are listed below the script, and the approval card counts both (`spoken_stale`). Each
+recording's line names what it asked of the speech service: requests, characters, answers thrown away and, for
+ElevenLabs, credits; the line below the list adds them up. A recording from before 2026-12-23 shows nothing, or its
+takes' credits where the cache still knows them.
+
 The pronunciation check, the panels for spoken forms, host names and editorial notes, re-rendering one segment and the
 listening review are described in [Spoken forms and pronunciation](AUDIO.md#spoken-forms-and-pronunciation),
 [Re-rendering one segment](AUDIO.md#re-rendering-one-segment) and
@@ -275,17 +294,24 @@ in one job, and **„Schreiber“** (writer) in the job summary chose between th
   `invalid_revision` before a worker starts.
 - **Revisions wait their turn.** A revision asked for while the project works (a text run, a recording of the
   project, or every place taken), or while other revisions wait, goes into the project's revision queue
-  (`studio/revision_queue.json`) instead of being refused; the button then reads **Queue this revision** („Überarbeitung vormerken“) (queue
-  this revision), and the series review's **Revise with these notes** queues the same way. The reading page
-  lists **Queued** („Vorgemerkt“) with episode, length and **Remove** („Entfernen“) (remove, route `revision_queue`, by the
+  (`studio/revision_queue.json`) instead of being refused; the button then reads **Queue this revision** („Überarbeitung vormerken“), and the series review's **Revise with these notes** queues the same way. The reading page
+  lists **Queued** („Vorgemerkt“) with episode, length, the feedback (one line; opened, the whole of it) and **Remove** („Entfernen“, route `revision_queue`, by the
   row's `key`); a newer request for an episode replaces its row at the end. The scheduler (`start_revisions`)
   starts them one at a time, in the order asked, once nothing of the project runs; each reads the episodes before it as
   published by then. A stopped script run of the project (`job.json` or `paused_script.json` in an attention state)
   holds the queue, because a new script job would take its stop card (`revisions_held`, „Wartet: Ein angehaltener Lauf
-  …“). A request that start's own rules refuse keeps its reason in its row, and the next one goes on (D-191).
+  …“). The detail names that run (`revisions_held_by`: job, run and stop code), and **Continue without that run** („Ohne diesen Lauf weitermachen“)
+  lets the queue go on past one that cannot be resumed, such as after `inputs_changed`: the route `revision_queue` takes `{"release": true, "job_id": …}`
+  with the job the page showed (another one is refused with `job_changed`). The stopped run stays on disk; the
+  next revision takes its stop card. A run whose worker ended unseen counts as stopped too: the scheduler
+  settles every project's job first (`settle_jobs`), so a queued revision cannot take its place with no page open.
+  A request that start's own rules refuse keeps its reason in its row, and the next one goes on (D-191); so does one
+  whose worker could not be started. The revision that is being written, asked for again with the same feedback and
+  length, is refused with `revision_running`, and so are the remaining episodes while they are being written: a double
+  click paid for the same work twice.
 - **The remaining episodes wait too.** While the project works, or while rows wait, the outline page's batch button
-  reads **Queue all {n} remaining** („Alle {n} restlichen vormerken“) and queues one row, **All remaining episodes** („Alle weiteren Folgen“)
-  (all remaining episodes, key `episodes`), behind the rows asked before it; the outline page lists the queue as the
+  reads **Queue all {n} remaining** („Alle {n} restlichen vormerken“) and queues one row, **All remaining episodes** („Alle weiteren Folgen“,
+  key `episodes`), behind the rows asked before it; the outline page lists the queue as the
   reading page does. It starts as the batch would (`episodes`), from the then current next episode. "Write the next episode" alone does not queue. A request for `episode` or `episodes` may carry `minutes` (10 to 60), which every
   episode it writes is given instead of the outline's length ([Writing a series in
   order](SCRIPTS.md#writing-a-series-in-order)). Beside the writing buttons, **Minutes per new episode** („Minuten je neuer
@@ -347,7 +373,7 @@ retries the questions it was uploaded for; a paused run does so when resumed. Qu
 file as always. Shadow libraries are not an admissible source.
 
 **Refused sources** („Gesperrte Quellen“) below lists the addresses a publisher or a bot check refused (HTTP 401,
-402, 403, 451, or a check page instead of the document) for which no free copy was found, as long as a blocked
+402, 403, 451, or a check page or a page without text instead of the document) for which no free copy was found, as long as a blocked
 question, or one in a new attempt, met them in its searches (`provided_works.refused_sources`, from the run's
 `question_research/state.json`, at most 40). Each shows the title its search gave, the refusal and the questions,
 and opens in your own browser in a new tab. Save the document there and upload it in the row's own field: it is
@@ -375,8 +401,8 @@ projects:
 | **Perplexity key** („Perplexity-Key“) | The key for the web search through Perplexity, with the same two buttons; only the search queries go to Perplexity, and every request is billed to your Perplexity account. Handling in [Perplexity key in the Studio](SECURITY.md#perplexity-key-in-the-studio). |
 | **CORE key** („CORE-Key“) | CORE's free key for free copies of blocked sources, with the same two buttons; only the title or DOI of the work goes to CORE. Handling in [CORE key in the Studio](SECURITY.md#core-key-in-the-studio). |
 
-Below the title, links jump to each section, and **Keys** shows whether the OpenRouter, the Google, the Anthropic
-and the Perplexity key are there ("✓ stored" („✓ hinterlegt“) or "missing" („fehlt“)), entered in the Studio or taken from the server's
+Below the title, links jump to each section, and **Keys** shows whether the OpenRouter, the Google, the ElevenLabs, the
+Anthropic, the Perplexity and the CORE key are there ("✓ stored" („✓ hinterlegt“) or "missing" („fehlt“)), entered in the Studio or taken from the server's
 environment; the same mark stands on each key's panel. The key itself never reaches the page. The text models are
 grouped by how a call is paid: **Through your subscriptions · no API costs** („Über deine Abos · keine API-Kosten“),
 **Through your Anthropic API key · paid per call** („Über deinen Anthropic-API-Key · pro Aufruf bezahlt“) and **Through OpenRouter · paid per call** („Über OpenRouter · pro Aufruf bezahlt“); a paid group
@@ -416,12 +442,16 @@ subscription, or on your Anthropic key with a "Claude on the Anthropic API key" 
 ([Calls and access](SCRIPTS.md#calls-and-access)). How each provider is called: [Text provider adapters](ARCHITECTURE.md#text-provider-adapters).
 
 **Check connections** („Verbindungen prüfen“) on "Brief" shows both subscription logins and the quota
-state; a job is ready to start as soon as one subscription or Claude on the API key is usable (the same checks as
+state; research and planning can start as soon as one subscription or Claude on the API key is usable, while **Writing
+scripts (Claude Code)** („Skripte schreiben (Claude Code)“, check `story_writer`) needs Claude, whatever the text model
+is, and without it the check reads as not ready (the same checks as
 [`pla doctor`](OPERATIONS.md#quota-and-installation-check); here the `claude_api` and `perplexity_search` checks also see
-a key entered on the settings page, while `pla doctor` reads only the environment). **Web search through Perplexity** („Websuche über Perplexity“) (web
-search through Perplexity) only says whether the Perplexity key is there and never makes a job unready. What it checks
+a key entered on the settings page, while `pla doctor` reads only the environment). **Web search through Perplexity** („Websuche über Perplexity“) only says whether the Perplexity key is there and never makes a job unready. What it checks
 with Gemini audio:
 [Providers and models](PRODUCT.md#providers-and-models).
+
+The same check works without a project (`POST /api/check`, `studio_worker.connection_checks`): it looks at the installed
+tools, the logins, the stored keys and the speech provider of the workspace settings, asks no model and writes nothing.
 
 With a text model billed to a key (OpenRouter, Claude on the Anthropic API key), the Studio refuses a billed action
 (chat, research on the API key, table of contents, scripts, revision, expression tags, companion kit) with
@@ -486,7 +516,8 @@ The sidebar marks each place with the most urgent state of its pages:
 
 The page tabs give each page's state; a research plan waiting for approval shows its projection in hours there. The
 strip at the top of the page names the job or its stop reason in one line, with stop, resume (only where it can help) and the jump to the page where something is to be
-decided; running recordings are listed beside it. The strip keeps one line on every page. Where the hold card
+decided; running recordings are listed beside it. The strip keeps one line on every page of a wide screen, and a
+screen reader hears the job's state when it changes, not every count (`#job-say`). Where the hold card
 recommends fresh attempts, the header offers no plain "Resume" but the jump to the card. After a finished job of
 its own (a chat, a check, a companion kit, recordings) the header names the project's state instead, such as „Podcast
 verfügbar · 14 Folgen“. While a job runs, the line adds its time since the start, the calls
@@ -525,6 +556,18 @@ so an approval or an upload never reaches, and a reply never redraws, a project 
 buttons send the job they were shown for (`expected_job_id`); while another job runs, the server answers 409
 `job_changed` instead of stopping it.
 
+**An approval sends what its card showed.** Every approval card keeps the fingerprints of script, settings and music
+and the list of episodes it was drawn with, and a click sends exactly those, without the episodes recorded or queued
+since. A poll that brings another state redraws the card and clears its tick; after a refusal with 409 the page loads
+the current state before it shows the message. A batch refused half-way says how many approvals went through. While a
+request runs, the pressed button does nothing a second time.
+
+**What you typed stays.** The page redraws only when what it shows has changed, and a redraw keeps typed text,
+choices, ticks, chosen files, opened details, the scroll position and the keyboard focus. Drafts belong to their
+episode or run: feedback typed for episode 3 is there when you come back from episode 4 and is never sent for another
+one. They live in the open tab only and are dropped once the server has taken them. Style notes and the table of
+spoken forms are saved over the state you typed them on, so another window's change is refused instead of overwritten.
+
 ### Stop reasons
 
 When a job stops, its page shows a **hold card**: what happened, whether "Resume" can help and which button leads
@@ -552,14 +595,16 @@ page, the recording in the episode's card, and the conversation as a chat reply.
   job only when the other subscription cannot continue either. Where the fix is another text model or audio provider,
   the card offers **Open settings**.
 - **Your decision** („Deine Entscheidung“): research plan, blocked sub-questions or a higher call limit, for research
-  and script runs alike; „… erhöhen und fortsetzen“ (raise … and resume) approves and resumes in one click. A budget
+  and script runs alike; „… erhöhen und fortsetzen“ (raise … and resume) approves and resumes in one click, and the line under the button
+  names every limit it raises with its new value. A budget
   stop names the limit it reached, model calls or search rounds (`job.stop.limit`, from the run's
   [manifest](ARCHITECTURE.md#run-folder-and-manifest)), and a sub-question whose web search ended on a run limit names
   whether the search rounds or the sources ran out (`block_cause`, [Run limits](RESEARCH.md#run-limits)), so the card
   offers the matching raise in either interface language; older runs carry neither, and the page then reads the
   German reason. A run
   billed to a key stops here with **Money limit missing** („Kostengrenze fehlt“) or **Money limit reached** („Kostengrenze erreicht“) (money
-  limit reached): the card shows the money spent, a USD field with a suggested limit
+  limit reached): the card shows the money spent, a USD field with a suggested limit, never below what the run has spent plus what the
+  projection still expects
   ([Raising a limit](BUSINESS_LOGIC.md#raising-a-limit)) and **Set a money limit and resume** („Kostengrenze festlegen und fortsetzen“) (set money
   limit and resume) or **Raise the money limit and resume** („Kostengrenze erhöhen und fortsetzen“); the limit applies to
   this run only.
@@ -572,6 +617,10 @@ page, the recording in the episode's card, and the conversation as a chat reply.
   ([Runs begun before D-184](SCRIPTS.md#runs-begun-before-d-184)). **Local source outside the project** („Lokale
   Quelle außerhalb des Projekts“, `local_source_outside`) has no "Resume": it leads to the brief page and to starting
   the research over.
+
+**No text provider ready** („Kein Textanbieter bereit“), stop code `subscription_required`, names both ways out, signing
+in or an Anthropic key, and offers **Open settings**. **One passage was not spoken** („Ein Abschnitt wurde nicht gesprochen“),
+stop code `speech_refused`, names the passage and leads to the reading page; it is never resumed by itself.
 
 A step that ended without its results (`missing_outputs`) and a worker that could not be stopped (`worker_stop`)
 offer "Resume" when there is a run to resume, and otherwise say to start the step again from its page. Every request
@@ -657,6 +706,9 @@ under "Technical details", filtered for credentials (see
 [Credentials in traces, diagnostics and logs](SECURITY.md#credentials-in-traces-diagnostics-and-logs)).
 
 ### Automatic resume
+
+A problem with one project, such as a `project.yaml` that cannot be read, is logged and skipped; the scheduler goes on
+with the other projects.
 
 The open Studio server resumes some stops by itself, at most three times in a row without progress
 (`studio.MAX_AUTO_RESUMES`): the count starts again with your own "Resume" and, since 2026-10-07, once a resumed
@@ -747,9 +799,9 @@ yours is refused (`studio_restarting`), and queued recordings and revisions, aut
 for the new server; taking the restart back restores the scheduling. The new server takes over queued recordings and
 scheduled resumes; the page reconnects by itself.
 
-The new server loads the keys from the credential store (D-167). Only on a system without one, an OpenRouter, Google, Anthropic or Perplexity key stored in the Studio lived only in the old server's memory and must be entered again
+The new server loads the keys from the credential store (D-167). Only on a system without one, a key stored in the Studio (OpenRouter, Google, ElevenLabs, Anthropic, Perplexity or CORE) lived only in the old server's memory and must be entered again
 ([Times and connection](#times-and-connection)); until then queued Gemini episodes show "waiting for the Google key" („wartet auf den Google-Key“)
-or "waiting for the OpenRouter key" („wartet auf den OpenRouter-Key“) (waiting for the key of their route) instead of waiting for a free slot.
+or "waiting for the OpenRouter key" („wartet auf den OpenRouter-Key“) instead of waiting for a free slot.
 
 While a key is missing but something needs it, every page shows **Google key missing** („Google-Key fehlt“), **ElevenLabs key missing** („ElevenLabs-Key fehlt“), **OpenRouter key missing** („OpenRouter-Key fehlt“),
 **Anthropic key missing** or **Perplexity key missing** at the top, also on a page loaded fresh after a
@@ -761,7 +813,8 @@ projects and what happens without the key (Gemini recordings wait; new script ru
 where Jev was switched on by hand; OpenRouter jobs and jobs with Claude on the API key stop; research and
 supplementary research stop as soon as they search). The notes fold into one line, such as „2 Keys fehlen ·
 Google-Key (Gemini-Vertonung über Google) · OpenRouter-Key (Jev in der Lückenprobe)“; opened, each names its projects
-and what waits and holds a field for its key; on the settings page it points to the key's panel (why: D-161). On the
+and what waits and holds a field for its key; on the settings page, where the note stands too, it points to the key's
+panel (why: D-161). On the
 recording page the only key field is the one in the approval card; the batch approval and the queue point to it. A
 stored key ends its note at once. If the new server
 fails before its
@@ -781,7 +834,7 @@ If the Studio server does not answer for more than 30 seconds, the Studio marks 
 time, the header shows "No connection" („Keine Verbindung“) and the run indicator stops pulsing; this does not mean the
 model crashed. If the running server rejects a request, its message appears instead of a connection notice. Every
 answer names the running server instance: after a server restart the page reads session and key state again at the
-next poll or click and says when an OpenRouter, Google, Anthropic or Perplexity key stored earlier was lost with the
+next poll or click and says when an OpenRouter, Google, ElevenLabs, Anthropic or Perplexity key stored earlier was lost with the
 old server.
 
 The page never polls twice at the same time: a project page every 2.5 seconds, the overview every 10 seconds and a
@@ -790,9 +843,9 @@ hidden tab once a minute (the last two are `POLL_MS` in `web/app.js`); a tab tha
 never answers shows "No connection", and the next poll runs as planned. A project page polls `/api/projects/<id>/status`: the page without research, outline, episodes and
 script previews, its jobs without the stages' output hashes, plus `content_version`, a fingerprint of those parts. Only
 when the fingerprint or a job changes does it load the whole project (why: D-159); measured on 2026-10-07, 37 to
-84 KB per poll instead of 2.5 to 3.7 MB. The two queues, recordings and revisions with their hold, come with every
-poll and redraw on their own when only they changed: until 2026-11-10 a row the scheduler refused, or rows taken
-out in another window or through the API, stayed on the open page until a job changed. The overview builds each project card from a few cached file reads instead of
+84 KB per poll instead of 2.5 to 3.7 MB. Everything else a poll brings (queues and holds,
+provided works, music, keys, the server's note) is drawn when it differs from what the page shows; until 2026-12-23
+only a list of fields was, and the rest stayed old until a job changed. The overview builds each project card from a few cached file reads instead of
 the full project page, with the running and stopped recordings only (why: D-107, D-159). Short file access errors are
 retried at the next poll.
 
@@ -900,7 +953,8 @@ recording page adds finished takes without rebuilding a running player.
 
 Text jobs run one at a time per project, and at most three projects work at the same time
 (`studio.MAX_PROJECT_JOBS`). Qwen records one episode at a time, and only in one project at a time, because it needs
-the local graphics card. The locks that protect a recording and what an episode's stop button ends:
+the local graphics card. A worker that an earlier Studio started and that still runs takes its place too, in the count
+of projects and in ElevenLabs' limit of requests at a time. The locks that protect a recording and what an episode's stop button ends:
 [Parallel recording and queue](AUDIO.md#parallel-recording-and-queue). Project and job states are stored under the
 respective project.
 
@@ -921,8 +975,7 @@ review ended with D-184; an episode written since has the story agent's critique
 
 ## Downloads
 
-On the "Recording" page, under "Listen to all finished episodes", **Download the whole podcast** („Gesamten Podcast herunterladen“) (download the
-whole podcast) offers a ZIP with the individual MP3s in episode order: the most recently published takes including all
+On the "Recording" page, under "Listen to all finished episodes", **Download the whole podcast** („Gesamten Podcast herunterladen“) offers a ZIP with the individual MP3s in episode order: the most recently published takes including all
 parts, without new speech generation or conversion. The ZIP carries a shortened podcast title; inside, files are named
 `Folge 01 - Episodentitel.mp3`, with several parts extended by `Teil 01 von 02`. The podcast title is not repeated
 inside, so ZIP folder and file name together stay short when unpacking on Windows. Single downloads also get a short
@@ -963,6 +1016,10 @@ For an incomplete series the link reads **Download the finished episodes · ZIP 
 is missing, the ZIP download aborts with an understandable message instead of silently leaving parts out.
 
 The ZIP is built only for the download and then removed from temporary storage; meanwhile the top of the page shows
-„Das ZIP wird zusammengestellt“ (the ZIP is being assembled), and a refusal appears as a message. Research and script
+"The ZIP is being assembled" („Das ZIP wird zusammengestellt“), and a refusal appears as a message. Research and script
 work write no takes, so the ZIP and single downloads stay available during such a Studio job; only during a Qwen
 recording or a command-line run does the download wait.
+
+A download holds the project only while the ZIP is built or the file is opened, not while it is sent: until 2026-12-23
+a slow or paused download on a phone kept every start, save and automatic resume of the project waiting for its end. A
+download that takes no data for ten minutes (`studio.STALLED_DOWNLOAD_SECONDS`) is ended.

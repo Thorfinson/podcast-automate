@@ -29,7 +29,7 @@ from pydantic import Field
 from .errors import AppError
 from .models import Contract, Identifier, RunManifest, now
 from .runner import manifest_path
-from .storage import digest, load_project, read_yaml, write_json
+from .storage import digest, load_project, read_text, read_yaml, write_json
 
 
 class BudgetApproval(Contract):
@@ -112,7 +112,7 @@ def read_plan_approval(work) -> PlanApproval | None:
     if not path.exists():
         return None
     try:
-        saved = json.loads(path.read_text(encoding="utf-8"))
+        saved = json.loads(read_text(path))
         if not isinstance(saved, dict) or saved.get("sha256") != digest(saved.get("value")):
             raise ValueError("checksum")
         return PlanApproval.model_validate(saved["value"])
@@ -141,7 +141,7 @@ def read_budget_approval(work) -> BudgetApproval | None:
     if not path.exists():
         return None
     try:
-        return BudgetApproval.model_validate_json(path.read_text(encoding="utf-8"))
+        return BudgetApproval.model_validate_json(read_text(path))
     except (OSError, ValueError) as exc:
         raise AppError("Die gespeicherte Erhöhung des Aufruflimits ist ungültig.",
                        code="invalid_budget_approval", status="blocked") from exc
@@ -218,7 +218,7 @@ def accepted_gaps(work, input_hash) -> dict[str, dict]:
     if not path.exists():
         return {}
     try:
-        approvals = GapApprovals.model_validate_json(path.read_text(encoding="utf-8"))
+        approvals = GapApprovals.model_validate_json(read_text(path))
     except (OSError, ValueError) as exc:
         raise AppError("Die gespeicherten Lückenfreigaben sind ungültig.", code="invalid_gap_approval", status="blocked") from exc
     if approvals.run_id != work.name or approvals.input_hash != input_hash:
@@ -263,7 +263,7 @@ def criterion_gaps(work, input_hash) -> list[dict]:
     if not path.exists():
         return []
     try:
-        approvals = CriterionGaps.model_validate_json(path.read_text(encoding="utf-8"))
+        approvals = CriterionGaps.model_validate_json(read_text(path))
     except (OSError, ValueError) as exc:
         raise AppError("Die gespeicherten Zugangslücken sind ungültig.", code="invalid_gap_approval", status="blocked") from exc
     if approvals.run_id != work.name or approvals.input_hash != input_hash:
@@ -324,7 +324,7 @@ def dispute_decisions(work, input_hash) -> dict[str, dict]:
     if not path.exists():
         return {}
     try:
-        saved = DisputeDecisions.model_validate_json(path.read_text(encoding="utf-8"))
+        saved = DisputeDecisions.model_validate_json(read_text(path))
     except (OSError, ValueError) as exc:
         raise AppError("Die gespeicherten Streitfall-Entscheidungen sind ungültig.", code="invalid_gap_approval",
                        status="blocked") from exc
@@ -341,9 +341,9 @@ def disputed_checks(work, audit_round):
     for revision in (2, 1, 0):
         merged, whole = folder / f"grounding_{revision}_merged.json", folder / f"grounding_{revision}.json"
         if merged.exists():
-            review = json.loads(merged.read_text(encoding="utf-8")).get("review") or {}
+            review = json.loads(read_text(merged)).get("review") or {}
         elif whole.exists():
-            review = json.loads(whole.read_text(encoding="utf-8")).get("value") or {}
+            review = json.loads(read_text(whole)).get("value") or {}
         else:
             continue
         issues = review.get("issues") or []
@@ -393,7 +393,7 @@ def residual_finish(work, input_hash) -> dict | None:
     if not path.exists():
         return None
     try:
-        saved = ResidualFinish.model_validate_json(path.read_text(encoding="utf-8"))
+        saved = ResidualFinish.model_validate_json(read_text(path))
     except (OSError, ValueError) as exc:
         raise AppError("Die gespeicherte Abschlussfreigabe ist ungültig.", code="invalid_gap_approval", status="blocked") from exc
     if saved.run_id != work.name or saved.input_hash != input_hash:
@@ -453,7 +453,7 @@ def approve_dossier_rebuild(root, run_id):
         raise AppError("Die Recherche ist bereits abgeschlossen.", code="invalid_dossier_rebuild")
     path = work / DOSSIER_REBUILD
     if path.exists():
-        saved = DossierRebuild.model_validate_json(path.read_text(encoding="utf-8"))
+        saved = DossierRebuild.model_validate_json(read_text(path))
         if saved.run_id == manifest.run_id and saved.input_hash == manifest.input_hash:
             return saved
     if int(state.get("prompt_generation", 1)) >= ASSEMBLED_GENERATION:
@@ -527,12 +527,12 @@ def fresh_attempts_plan(work, manifest):
         series = work / "series_repair.json"
         stage = manifest.stages.get("review")
         objected = bool(stage and stage.error and stage.error.code == "series_review_failed")
-        if series.exists() and ((json.loads(series.read_text(encoding="utf-8")).get("receipt") or {}).get("failure")
+        if series.exists() and ((json.loads(read_text(series)).get("receipt") or {}).get("failure")
                                 or objected):
             failed_series = series
         reviews = []
         for path in sorted((work / "reviews").glob("ep_*_checkpoint.json")):
-            saved = json.loads(path.read_text(encoding="utf-8"))
+            saved = json.loads(read_text(path))
             issues = (saved.get("review") or {}).get("issues") or []
             if saved.get("repairs", 0) >= MAX_REVIEW_REPAIRS and any(i["category"] not in NOTED_CATEGORIES for i in issues):
                 reviews.append((path, saved))
@@ -586,14 +586,14 @@ def approve_fresh_attempts(root, run_id):
             # A correction loop that keeps no rejections (D-155): nothing is set aside, the record names the stop.
             record["reasked"] = plan["reasked"]
         path = work / "fresh_attempts.json"
-        write_json(path, [*(json.loads(path.read_text(encoding="utf-8")) if path.exists() else []), record])
+        write_json(path, [*(json.loads(read_text(path)) if path.exists() else []), record])
         return record
     stuck = plan["calls"]
     for folder, name in stuck:
         supersede_rejections(folder, name, MAX_REJECTIONS + 1)
     record = {"calls": [(folder / name).relative_to(work).as_posix() for folder, name in stuck], "approved_at": now()}
     path = work / "fresh_attempts.json"
-    history = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    history = json.loads(read_text(path)) if path.exists() else []
     write_json(path, [*history, record])
     return record
 
@@ -616,7 +616,7 @@ def retry_requests(work, input_hash) -> dict[str, dict]:
     if not path.exists():
         return {}
     try:
-        requests = RetryRequests.model_validate_json(path.read_text(encoding="utf-8"))
+        requests = RetryRequests.model_validate_json(read_text(path))
     except (OSError, ValueError) as exc:
         raise AppError("Die gespeicherten Wiederholungsanfragen sind ungültig.", code="invalid_retry_request", status="blocked") from exc
     if requests.run_id != work.name or requests.input_hash != input_hash:
@@ -697,7 +697,7 @@ def text_switch(work, input_hash, saved):
     path = work / "text_switch.json"
     if not path.exists():
         return saved
-    switch = json.loads(path.read_text(encoding="utf-8"))
+    switch = json.loads(read_text(path))
     if switch.get("input_hash") != input_hash or switch.get("from") != saved:
         return saved
     return switch["text_generation"]
@@ -710,7 +710,7 @@ def request_file(work):
 def saved_text_generation(work):
     """The selection a script or research run started with; ``None`` for a research run from before the field."""
     path = request_file(work)
-    return json.loads(path.read_text(encoding="utf-8")).get("text_generation") if path.exists() else None
+    return json.loads(read_text(path)).get("text_generation") if path.exists() else None
 
 
 def run_text_generation(work):

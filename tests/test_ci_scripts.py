@@ -1,4 +1,5 @@
-"""The two CI helpers (D-205): which changes may skip the test legs, and how the suite is split into shards."""
+"""The CI helpers: which changes may skip the test legs and how the suite is split into shards (D-205), and the check of
+the test map in AGENTS.md."""
 import importlib.util
 import json
 import subprocess
@@ -18,6 +19,7 @@ def load(name):
 
 changes = load("ci_changes")
 shard_script = load("test_shards")
+test_map = load("test_map")
 
 
 def git(folder, *args):
@@ -35,11 +37,13 @@ class ChangesTests(unittest.TestCase):
 
     def test_everything_a_test_can_read_runs_them(self):
         # test_third_host reads examples/, test_platforms the launchers; a workflow can change how tests run. The build
-        # that every test leg installs reads README.md (the package's readme) and LICENSE (its license file).
+        # that every test leg installs reads README.md (the package's readme) and LICENSE (its license file). test_evals
+        # replays the offline evidence eval.
         for path in ["src/podcast_automate/studio.py", "src/podcast_automate/prompts/README.md",
                      "src/podcast_automate/data/story_agent_task.md", "tests/test_audio.py", "examples/x/project.yaml",
                      "Podcast-Studio.sh", "pyproject.toml", "scripts/setup-qwen.py", ".github/workflows/tests.yml",
-                     ".gitattributes", "docs.py", "README.md", "LICENSE"]:
+                     ".gitattributes", "docs.py", "README.md", "LICENSE", "evals/research_evidence/run.py",
+                     "evals/research_evidence/corpus.json"]:
             with self.subTest(path=path):
                 self.assertTrue(changes.needs_tests(["CHANGELOG.md", path]))
 
@@ -126,6 +130,33 @@ class ShardTests(unittest.TestCase):
             self.assertEqual(shard_script.load_weights(broken), {})
             broken.write_text(json.dumps({"test_a": 2}), encoding="utf-8")
             self.assertEqual(shard_script.load_weights(broken), {"test_a": 2.0})
+
+
+class TestMapTests(unittest.TestCase):
+    """``scripts/test_map.py --check``, which the lint job runs: the map in AGENTS.md decides which tests a change runs."""
+
+    MODULES = {"audio", "research", "research_plan", "speech", "storage"}
+    MAP = ("# Agents\n\n- `speech` → `test_wrong_section`\n\n## Source module to test modules\n\nAn introduction.\n\n"
+           "- `audio`, `speech` (with `parallel_speech`) → `test_audio`, `test_speech` (the voices), and\n"
+           "  `test_studio`; `scripts/test_map.py` prints them\n"
+           "- `research` and every `research_*` module → `test_research`\n"
+           "- `speech` → `test_voices`\n"
+           "- `storage` → the full suite\n\nRegenerate it with `test_nothing`.\n\n## Rules\n\n- `audio` → `test_rules`\n")
+
+    def test_the_map_is_read_from_its_section_with_every_line_of_a_module(self):
+        self.assertEqual(test_map.curated_mapping(self.MAP.replace("\n", "\r\n"), self.MODULES), {
+            "audio": {"test_audio", "test_speech", "test_studio"},
+            "speech": {"test_audio", "test_speech", "test_studio", "test_voices"},
+            "research": {"test_research"}, "research_plan": {"test_research"}, "storage": set()})
+
+    def test_a_missing_entry_a_missing_module_and_a_removed_test_are_named(self):
+        curated = {"audio": {"test_audio", "test_transitive"}, "speech": {"test_speech", "test_removed"}, "storage": set()}
+        raw = {"audio": {"test_audio"}, "speech": {"test_speech", "test_voices"}, "storage": {"test_everything"}}
+        tests = {"test_audio", "test_transitive", "test_speech", "test_voices", "test_everything"}
+        self.assertEqual(test_map.map_gaps(curated, raw, {"audio", "speech", "storage", "music"}, tests), [
+            "music: no line in the map", "speech → test_voices",
+            "test_removed: named in the map, but there is no such test module"])
+        self.assertEqual(test_map.map_gaps({"audio": {"test_audio", "test_transitive"}}, raw, {"audio"}, tests), [])
 
 
 if __name__ == "__main__":

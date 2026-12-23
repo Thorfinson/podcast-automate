@@ -7,14 +7,14 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from podcast_automate import studio_allowances
 from podcast_automate.errors import AppError
 from podcast_automate.models import Failure, RunManifest, StageRecord, TopicBrief, now
 from podcast_automate.run_budget import REASKED_MARKER
 from podcast_automate.storage import write_json, write_yaml
-from podcast_automate.studio import LOGIN_CHECKS, Studio, relaunch
+from podcast_automate.studio import LOGIN_CHECKS, Studio, read_json, relaunch
 from tests import test_studio
 
 
@@ -143,6 +143,28 @@ class AllowanceTests(unittest.TestCase):
                 patch.object(self.app, "start") as start:
             self.assertEqual(self.app.apply_allowances(), ["example"])
         start.assert_called_once_with("example", {"action": "resume", "run_id": "run_s"})
+
+    def test_without_its_readable_log_nothing_is_granted_and_the_log_is_kept(self):
+        """Review 2026-12-23: a log that could not be read for a moment counted as empty: the run got its allowance a
+        second time, and the rewrite lost what every run had been given."""
+        self.allow(fresh=1)
+        self.stopped("script_review_failed", job_id="job9")
+        log = self.root / "studio/allowance_log.json"
+        write_json(log, [{"run_id": "run_s", "job_id": "job1", "kind": "fresh_attempts", "resumed": True}])
+        before = log.read_bytes()
+        reader = Path.read_text
+
+        def locked(path, *args, **kwargs):
+            if path == log:
+                raise PermissionError(13, "sharing violation")
+            return reader(path, *args, **kwargs)
+        with patch("podcast_automate.run_budget.approve_fresh_attempts") as grant, patch.object(self.app, "start") as start, \
+                patch("podcast_automate.storage.SHARING_VIOLATIONS", False), patch.object(Path, "read_text", locked), \
+                self.assertLogs("podcast_automate.studio", "WARNING"):
+            self.assertEqual(self.app.apply_allowances(), [])
+        grant.assert_not_called()
+        start.assert_not_called()
+        self.assertEqual(log.read_bytes(), before)
 
     def test_editorial_stops_and_spent_search_rounds_stay_with_the_user(self):
         self.allow(fresh=3, extra=1000)
@@ -349,6 +371,109 @@ class ResumeWithoutDecisionTests(unittest.TestCase):
         # A resume by hand carries no count, and nothing is added.
         by_hand = {key: value for key, value in job.items() if key != "auto_resume_count"}
         self.assertNotIn("auto_resume_count", self.run_worker(by_hand, answered))
+
+
+class WaitingRevisionTests(unittest.TestCase):
+    """The revision queue beside runs that stopped, died or are asked for twice (D-191, review 2026-12-23)."""
+    setUp = test_studio.StudioHttpTests.setUp
+    request = test_studio.StudioHttpTests.request
+
+    def worker(self, *args, **kwargs):
+        process = Mock(stdin=io.StringIO())
+        process.stdin.close = Mock()
+        process.poll.return_value = None
+        return process
+
+    def wait_for(self, episode="ep_001", message="Kürzer."):
+        write_json(self.root / "studio/revision_queue.json", [{"episode": episode, "queued_at": now(), "data": {
+            "action": "revise", "episode": episode, "message": message}}])
+
+    def script_job(self, status, **fields):
+        run = RunManifest(run_id="run_s", kind="script", status="running" if status == "running" else "blocked",
+                          project_hash="p", input_hash="i", stages={"review": StageRecord(status="running")})
+        write_yaml(self.root / "runs/run_s/run_manifest.yaml", run.model_dump(mode="json"))
+        write_json(self.root / "studio/job.json", {"id": "a" * 32, "action": "episodes", "status": status, "started_at": now(),
+                                                   "run": run.model_dump(mode="json"), **fields})
+
+    def test_a_run_whose_worker_died_unseen_holds_the_queue_and_keeps_its_stop_card(self):
+        # With no page open nothing had marked the dead run as stopped, and a waiting revision took its place: no stop
+        # card, a manifest at „running“ for good, and its paid work resumable only from the command line.
+        self.script_job("running")
+        self.wait_for()
+        with patch("podcast_automate.studio.subprocess.Popen", side_effect=self.worker) as launch:
+            self.assertEqual(self.app.start_revisions(), [])
+            launch.assert_not_called()
+        self.assertEqual(read_json(self.root / "studio/job.json")["status"], "interrupted")
+        self.assertIn("status: pending", (self.root / "runs/run_s/run_manifest.yaml").read_text(encoding="utf-8"))
+        self.assertTrue(self.app.detail("example")["revisions_held"])
+
+    def test_a_job_of_another_lane_parks_a_run_whose_worker_died_unseen(self):
+        self.script_job("running")
+        with patch("podcast_automate.studio.subprocess.Popen", side_effect=self.worker):
+            self.app.start("example", {"action": "check"})
+        self.assertEqual(read_json(self.root / "studio/paused_script.json")["status"], "interrupted")
+
+    def test_the_schedulers_first_step_settles_every_project_and_leaves_a_living_worker_alone(self):
+        self.script_job("running")
+        self.app.workers[self.root] = (self.worker(), False)
+        self.app.settle_jobs()
+        self.assertEqual(read_json(self.root / "studio/job.json")["status"], "running")
+        self.app.workers.clear()
+        self.app.settle_jobs()
+        self.assertEqual(read_json(self.root / "studio/job.json")["status"], "interrupted")
+
+    def test_the_user_lets_the_queue_go_on_past_a_stopped_run_that_cannot_be_resumed(self):
+        """A stop such as inputs_changed has no resume, and the queue waited for one; the only way on was to remove the
+        rows, which also lost their feedback."""
+        self.script_job("blocked", error_code="inputs_changed")
+        self.wait_for(message="Lang. " * 100)
+        detail = self.app.detail("example")
+        self.assertEqual(detail["revisions_held_by"], {"job_id": "a" * 32, "run_id": "run_s", "code": "inputs_changed"})
+        self.assertEqual(detail["revision_queue"][0]["message"], "Lang. " * 100, "the page has the whole feedback")
+        route = "/api/projects/example/revision_queue"
+        status, body, _ = self.request(route, {"release": True, "job_id": "b" * 32})
+        self.assertEqual((status, json.loads(body)["code"]), (409, "job_changed"), "only the job the page showed")
+        status, body, _ = self.request(route, {"release": True, "job_id": "a" * 32})
+        self.assertEqual((status, json.loads(body)["revisions_held"], len(json.loads(body)["revision_queue"])), (200, False, 1))
+        # A second stopped script job, parked while a resumed one stopped too, is let go by its own click.
+        parked = self.root / "studio/paused_script.json"
+        write_json(parked, {**read_json(self.root / "studio/job.json"), "id": "d" * 32})
+        self.assertEqual(self.app.detail("example")["revisions_held_by"]["job_id"], "d" * 32)
+        self.assertFalse(self.app.revision_queue("example", {"release": True, "job_id": "d" * 32})["revisions_held"])
+        parked.unlink()
+        with patch("podcast_automate.studio.subprocess.Popen", side_effect=self.worker):
+            self.assertEqual(self.app.start_revisions(), [("example", "ep_001")])
+        self.assertTrue((self.root / "runs/run_s/run_manifest.yaml").is_file(), "the stopped run stays on disk")
+        # The revision that then stops holds the queue again.
+        self.app.workers.clear()
+        self.script_job("blocked", id="c" * 32)
+        self.wait_for()
+        self.assertTrue(self.app.detail("example")["revisions_held"])
+
+    def test_the_revision_being_written_is_not_queued_a_second_time(self):
+        """A double click on „Überarbeiten“ paid for the same revision twice: the second request waited and started
+        after the first."""
+        asked = {"action": "revise", "episode": "ep_001", "message": "Kürzer.", "minutes": 30}
+        with patch("podcast_automate.studio.subprocess.Popen", side_effect=self.worker):
+            self.app.start("example", asked)
+            status, body, _ = self.request("/api/projects/example/start", {**asked, "message": " Kürzer. "})
+            self.assertEqual((status, json.loads(body)["code"]), (409, "revision_running"))
+            self.assertEqual(self.app.detail("example")["revision_queue"], [])
+            for other in ({"message": "Länger."}, {"minutes": 40}, {"episode": "ep_002"}):
+                self.assertTrue(self.app.start("example", {**asked, **other})["queued"], other)
+
+    def test_the_remaining_episodes_are_not_queued_again_while_they_are_written(self):
+        payload = {"action": "episodes", "run_id": "run_outline"}
+        self.app.workers[self.root] = (self.worker(), False)
+        write_json(self.root / "studio/job.json", {"id": "a" * 32, "action": "episodes", "status": "running", "run": None,
+                                                   "outline": "run_outline"})
+        with self.assertRaises(AppError) as refused:
+            self.app.refuse_running(self.root, payload)
+        self.assertEqual(refused.exception.code, "revision_running")
+        self.app.refuse_running(self.root, {**payload, "run_id": "run_other"})
+        # Asked to stop after its episode, the running job leaves the rest to a new request.
+        self.app.stop_after("example", {})
+        self.app.refuse_running(self.root, payload)
 
 
 class KeepAwakeTests(unittest.TestCase):

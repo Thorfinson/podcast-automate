@@ -416,7 +416,10 @@ def episode_sources(episode, dossier, context, index=None):
     documents = [source for source in context if source["source_id"] in source_ids]
     if index is not None:
         # Type, authors and date let the script attribute an idea to its author and name the year of an old source.
+        # ``citation`` marks a work the editor provided: without it, a copy without an address reads as the editor's own
+        # notes (research_evidence.user_notes; 2026-12-23 review).
         documents = [{"source_id": source.id, "title": source.title, "url": source.final_url,
+                      **({"citation": source.citation} if source.citation else {}),
                       **({"authors": source.authors} if source.authors else {}), **source_facts(source),
                       "source_assessment": next((a.model_dump() for a in dossier.source_assessments if a.source_id == source.id), None),
                       "extraction_coverage": source.extraction_coverage.model_dump() if source.extraction_coverage else None,

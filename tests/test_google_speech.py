@@ -53,7 +53,14 @@ def wav_bytes(data, rate=24000, channels=1):
 def answer(audio):
     body = io.BytesIO(json.dumps({"steps": [{"type": "thought"}, {"type": "model_output", "content": [
         {"type": "audio", "mime_type": "audio/wav", "data": base64.b64encode(audio).decode()}]}]}).encode())
-    body.status = 200
+    body.status, body.headers = 200, {}
+    return body
+
+
+def text_answer(text):
+    """Google's 200 with words instead of speech, as a refused passage gets it."""
+    body = io.BytesIO(json.dumps({"steps": [{"type": "model_output", "content": [{"type": "text", "text": text}]}]}).encode())
+    body.status, body.headers = 200, {}
     return body
 
 
@@ -140,15 +147,16 @@ class GoogleSpeechTests(unittest.TestCase):
             self.assertEqual((stream.getnchannels(), stream.getframerate()), (1, 24000))
 
     def test_answers_without_audio_or_in_another_format_store_nothing(self):
-        cases = {"text only": io.BytesIO(json.dumps({"steps": [{"type": "model_output", "content": [
-                     {"type": "text", "text": "Sorry"}]}]}).encode()),
-                 "48 kHz": answer(wav_bytes(pcm(6), rate=48000))}
-        for name, reply in cases.items():
+        """An answer without audio is asked for once more, then named as a refused passage (2026-12-23); audio in a
+        format nobody asked for is an error of the request, which asking again does not change."""
+        cases = {"text only": (lambda *a, **k: text_answer("Sorry"), "speech_refused", 2),
+                 "48 kHz": (lambda *a, **k: answer(wav_bytes(pcm(6), rate=48000)), "invalid_audio", 1)}
+        for name, (reply, code, requests) in cases.items():
             with self.subTest(name), patch("podcast_automate.google_speech.build_opener") as build:
-                build.return_value.open.return_value = reply
+                build.return_value.open.side_effect = reply
                 with self.assertRaises(AppError) as caught:
                     self.engine.synthesize(self.script, self.spoken, self.voices, "de-DE", self.cache)
-                self.assertEqual(caught.exception.code, "invalid_audio")
+                self.assertEqual((caught.exception.code, build.return_value.open.call_count), (code, requests))
         self.assertEqual(list(self.cache.glob("*.wav")), [])
 
     def test_refusals_name_their_cause_and_a_daily_quota_does_not_wait(self):

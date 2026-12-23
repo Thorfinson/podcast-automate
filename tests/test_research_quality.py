@@ -1,15 +1,18 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from podcast_automate.errors import AppError
 from podcast_automate.research import run_research, source_context
 from podcast_automate.evidence_models import SynthesisRelation
-from podcast_automate.research_models import SourceSection
-from podcast_automate.research_quality import ResearchAssessment, quality_report, requirements_for
+from podcast_automate.research_evidence import user_notes
+from podcast_automate.research_models import Evidence, Finding, ResearchDossier, SourceSection
+from podcast_automate.research_quality import ResearchAssessment, partly_supported, quality_report, requirements_for
 from podcast_automate.runner import outputs_valid
 from podcast_automate.scripting import load_research
-from podcast_automate.storage import read_yaml, write_yaml
+from podcast_automate.storage import read_yaml, write_json, write_yaml
 from tests import research_fixtures as fixtures
 from tests.research_fixtures import composed_generation
 
@@ -20,6 +23,48 @@ def setUpModule():
     composed = composed_generation()
     composed.start()
     unittest.addModuleCleanup(composed.stop)
+
+
+class PartlySupportedTests(unittest.TestCase):
+    """The clauses a review found not covered reach the script from a new dossier and from a finished run alike (lead's
+    decision of the 2026-12-23 review: 552 of 1,179 findings of four finished runs carry one)."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.work = Path(folder.name).resolve()
+        self.dossier = ResearchDossier(topic="T", scope_note="S", coverage=[], open_questions=[], findings=[Finding(
+            id=f"task_a__{name}", kind="claim", statement="S", evidence=[Evidence(reference="src_a#s1", excerpt="E")])
+            for name in ("f_1", "f_2")])
+        self.receipts = {"finding_support": [
+            {"finding_id": "task_a__f_1", "unsupported_clauses": ["in all populations", "since 1990"]},
+            {"finding_id": "task_a__f_2", "unsupported_clauses": []}, {"finding_id": "task_gone__f_1", "unsupported_clauses": ["x"]}]}
+
+    def test_the_dossier_the_review_and_the_quality_report_are_read_in_that_order(self):
+        self.assertEqual(partly_supported(self.dossier, self.work), {}, "nothing is on file")
+        write_json(self.work / "research_quality_gate.json", {"review_limitations": [{"task_id": "task_a", "limitations": [
+            {"finding_id": "f_1", "kind": "partial_support", "text": "f_1: nicht vollständig gestützt: in all populations (Reason.)"},
+            {"finding_id": "f_2", "kind": "partial_support", "clauses": ["since 1990"], "text": "f_2: nicht vollständig gestützt: x (y)"},
+            {"finding_id": "", "kind": "issue", "text": "Another note."}]}]})
+        self.assertEqual(partly_supported(self.dossier, self.work),
+                         {"task_a__f_1": ["in all populations (Reason.)"], "task_a__f_2": ["since 1990"]})
+        write_json(self.work / "complete_research/source_review.json", self.receipts)
+        self.assertEqual(partly_supported(self.dossier, self.work), {"task_a__f_1": ["in all populations", "since 1990"]})
+        own = self.dossier.model_copy(update={"unsupported_clauses": {"task_a__f_2": ["its own"], "task_gone__f_1": ["x"]}})
+        self.assertEqual(partly_supported(own, self.work), {"task_a__f_2": ["its own"]})
+
+    def test_an_unreadable_review_never_stops_the_script(self):
+        (self.work / "complete_research").mkdir()
+        for text in ("{", "[]", "null"):
+            (self.work / "complete_research/source_review.json").write_text(text, encoding="utf-8")
+            with self.subTest(text=text):
+                self.assertEqual(partly_supported(self.dossier, self.work), {})
+
+    def test_the_field_changes_neither_an_older_dossier_nor_a_model_s_schema(self):
+        self.assertNotIn("unsupported_clauses", self.dossier.model_dump())
+        self.assertNotIn("unsupported_clauses", json.dumps(ResearchDossier.model_json_schema()))
+        own = self.dossier.model_copy(update={"unsupported_clauses": {"task_a__f_1": ["x"]}})
+        self.assertEqual(ResearchDossier.model_validate_json(own.model_dump_json()), own)
 
 
 class ResearchQualityTests(fixtures.ResearchProjectCase):
@@ -125,6 +170,18 @@ class ResearchQualityTests(fixtures.ResearchProjectCase):
         source.sections += [SourceSection(id=f"sec_new_{i}", text=("new gap irrelevant " * 80)) for i in range(120)]
         selected = source_context(index, discovery, retained_dossier=dossier, extra_queries=["new gap irrelevant"])
         self.assertIn(dossier.findings[0].evidence[0].reference, [s["reference"] for d in selected for s in d["sections"]])
+
+    def test_a_provided_copy_keeps_its_citation_in_the_model_context(self):
+        # Without it a copy without an address was read as the editor's own notes (research_evidence.user_notes).
+        _, _, discovery, index, _, _ = self.completed_data()
+        source = index.sources[0]
+        self.assertNotIn("citation", source_context(index, discovery)[0], "every other source reads as before")
+        source.url = source.final_url = ""
+        self.assertTrue(user_notes(source_context(index, discovery)[0]))
+        source.citation = "Kuran: Private Truths, Public Lies (1995)"
+        row = source_context(index, discovery)[0]
+        self.assertEqual(row["citation"], source.citation)
+        self.assertFalse(user_notes(row))
 
     def test_legacy_research_without_scope_gate_cannot_start_plan(self):
         run, *_ = self.completed_data()

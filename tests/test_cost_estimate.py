@@ -85,6 +85,30 @@ class CostEstimateTests(unittest.TestCase):
         self.assertEqual(cost_view(self.root, self.work, "research", "claude-sonnet-5-5", 7.0, -3, budget)
                          ["expected_remaining_usd"], 0.0)
 
+    def test_story_sessions_have_their_own_figure_and_stay_out_of_the_mean_per_call(self):
+        """Review 2026-12-23: a session costs about 23.5 USD (70 measured), an ordinary call cents. The projection adds
+        the sessions still to come at that figure, and a finished run's mean leaves their receipts out."""
+        budget = {"billed_usd": 0.5, "model_billed_usd": 0.5, "priced_attempts": 10}
+        view = cost_view(self.root, self.work, "script", "claude-haiku-5-5", 45.0, 20, budget, sessions=2)
+        self.assertEqual((view["sessions"], view["expected_remaining_usd"], view["feasible"]), (2, 48.0, False))
+        self.assertNotIn("sessions", cost_view(self.root, self.work, "script", "claude-haiku-5-5", 45.0, 20, budget),
+                         "a run without a session keeps its projection as it was")
+        work = self.run_with("run_01_done", kind="script", model="claude-opus-5-5", costs=[1.0] * 10)
+        for number, mark in ((11, {"session": True}), (12, {"prompt_version": "story_agent.v6-commands"})):
+            write_json(work / "calls" / f"call_{number:03d}" / "metadata.json",
+                       {"requested_model": "claude-opus-5-5", "reported_cost_usd": 25.0, **mark})
+        self.assertEqual(project_mean(self.root, "script", "claude-opus-5-5"), 1.0)
+
+    def test_sessions_cost_money_only_on_the_anthropic_key(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from podcast_automate.cost_estimate import money_view
+        for provider, sessions in (("claude_api", 1), ("openrouter", None)):
+            with self.subTest(provider=provider), \
+                    patch("podcast_automate.run_budget.run_text_generation", return_value={"provider": provider}):
+                view = money_view(self.root, self.work, "script", SimpleNamespace(cost_usd=45.0), 4, sessions=1)
+            self.assertEqual(view.get("sessions"), sessions)
+
     def test_a_model_nobody_measured_counts_high_never_at_zero(self):
         """Review 2026-11-14: an attempt without a reported cost of Haiku 5.5 (the default since D-166), Opus 5 or most
         OpenRouter models counted at 0 USD before the run's first priced attempt, and their projection named no

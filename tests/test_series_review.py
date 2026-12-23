@@ -106,6 +106,25 @@ class SeriesReviewTests(unittest.TestCase):
                     self.assess(invoke=invalid)
                 self.assertFalse((self.work / "series_review.json").exists())
 
+    def test_a_quote_may_start_with_another_case_and_a_wrong_one_is_named(self):
+        """2026-12-23 review: one capital letter at the start of a quote refused a whole series review twice, and the
+        message named neither the check nor the quote."""
+        prompts, wrong = [], [None]
+
+        def invoke(prompt, schema, version):
+            prompts.append(prompt)
+            review = self.invoke(prompt, schema, version)
+            evidence = review.checks[0].evidence[0]
+            evidence.quote = (evidence.quote[0].swapcase() + evidence.quote[1:])
+            if len(prompts) == 1:
+                wrong[0] = (review.checks[0].criterion, evidence.episode_id, evidence.segment_id)
+                evidence.quote = "Invented words nobody says"
+            return review
+        self.assess(invoke=invoke)
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("{}, {}/{}: „Invented words nobody says“".format(*wrong[0]), prompts[1])
+        self.assertEqual(load_series_review(self.work, self.plan, self.scripts, "input")["status"], "passed")
+
     def test_a_malformed_review_is_asked_again_with_its_defect_named(self):
         prompts = []
         def invoke(prompt, schema, version):

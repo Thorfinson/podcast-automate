@@ -378,9 +378,66 @@ class FailedReworkTests(AuditCase):
         prerequisite = engine.state["tasks"]["task_definition"]
         prerequisite["answer"] = {**prerequisite["answer"], "summary": "Reworked."}
         engine.keep_spent_answers()
+        self.assertEqual(engine.recheck_dependents(), ["task_synthesis"])
         row = engine.state["tasks"]["task_synthesis"]
         self.assertEqual((row["status"], row["draft_answer"], row["resubmit"]), ("researching", kept, digest(kept)))
         self.assertTrue(row["reopenings"][-1]["settled"], "a block of this check returns to no earlier answer")
+
+    def reopened_pair(self, reworked):
+        """An audit that reopens a prerequisite and its synthesis in one round; the synthesis' rework blocks, and the
+        prerequisite's ends with another answer (``reworked``) or blocks as well. Returns each answering step."""
+        steps = []
+
+        def flow(prompt, schema, payload, kwargs):
+            if schema is QuestionPlan:
+                return QuestionPlan(tasks=[task_value(), {**task_value("task_synthesis", "synthesis"),
+                                                          "depends_on": ["task_definition"]}])
+            if schema is ResearchAssessment:
+                return ResearchAssessment(requirements=[failing("rq_001", "The mechanism is absent.",
+                                                                "task_definition__f_energy")], issues=[])
+            if schema is FollowUpAssessment:
+                return FollowUpAssessment(requirements=[{**met(rid, "task_definition__f_energy"), "remedy": "none"} for rid in
+                                                        payload["follow_up"]["requirements_in_scope"]], issues=[])
+            if schema is ReopenPlan:
+                ids = ["task_definition", *(["task_synthesis"] if reworked else [])]
+                return ReopenPlan(routes=[dict(index=0, task_ids=ids, reason="Routed.",
+                                               anchors=[anchor(tid, payload["objections"][0]) for tid in ids])])
+            if schema is ResearchDecision:
+                steps.append(payload["task"]["id"])
+                rework = payload.get("reopening") and "changed" not in " ".join(payload["feedback"])
+                if rework and (payload["task"]["id"] == "task_synthesis" or not reworked):
+                    return decision("blocked")
+                answer = answer_for(self.ref)
+                if rework:
+                    answer.summary += " Reworked."
+                return decision("answer", answer=answer)
+        self.hook = flow
+        return steps
+
+    def test_a_kept_answer_sent_back_is_checked_in_the_same_run(self):
+        """Review 2026-12-23: the kept answer went back to be checked against its reworked prerequisite after the pass
+        had ended, and the run stopped with research_questions_open instead of asking it."""
+        steps = self.reopened_pair(reworked=True)
+        engine = self.engine()
+        engine.run(self.discovery, self.index)
+        rows = engine.state["tasks"]
+        self.assertEqual((engine.state["phase"], rows["task_synthesis"]["status"], rows["task_synthesis"]["revalidations"]),
+                         ("completed", "verified", 1))
+        self.assertEqual(rows["task_synthesis"]["verification"]["prerequisite_hashes"],
+                         {"task_definition": digest(rows["task_definition"]["answer"])})
+        self.assertEqual(steps[-1], "task_synthesis")
+
+    def test_a_rework_that_returns_the_old_answer_leaves_its_dependents_alone(self):
+        """Review 2026-12-23: 22 of the 87 reworks of a finished run ended with the old answer, and every answer building
+        on one was still answered and reviewed again."""
+        steps = self.reopened_pair(reworked=False)
+        engine = self.engine()
+        engine.run(self.discovery, self.index)
+        rows = engine.state["tasks"]
+        self.assertEqual(engine.state["phase"], "completed")
+        self.assertEqual([len(rows[tid]["reopenings"]) for tid in ("task_definition", "task_synthesis")], [1, 0])
+        self.assertEqual(steps.count("task_synthesis"), 1, "answered once, before the audit")
+        self.assertEqual(rows["task_synthesis"].get("revalidations", 0), 0)
 
     def test_an_access_gap_approved_for_a_blocked_rework_is_taken_up_before_its_answer_comes_back(self):
         """2026-10-02 review: the run restored the answer from before the rework first, and the access gap the editor

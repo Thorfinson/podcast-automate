@@ -1,0 +1,6 @@
+not_covered_by_source lists, per finding id, the parts of that finding's statement which the review of the
+research found its cited sections do not say. Such a part is no evidence, although the finding's
+statement holds it. A segment that tells it as what the source shows, reports or found misstates the
+source: return drift with changed_fields ["source"] and name the section, unless another supplied section
+says it. A segment that leaves the part out, narrows it to what the section says, or tells it as the
+hosts' own judgment is right, and no issue may ask to add the part.

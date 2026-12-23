@@ -27,6 +27,16 @@ class FailureRecordTests(unittest.TestCase):
             self.assertEqual(failure_records(root), [path.name])
             self.assertTrue(path.name.startswith("writing_1_"))
 
+    def test_a_failure_record_drops_the_processs_own_keys_without_being_told_them(self):
+        """Review 2026-12-23: the runner names no secrets, and a key without a known pattern, such as CORE's, would have
+        stayed in runs/<run_id>/failures/ while the log beside it dropped it."""
+        import os
+        from unittest.mock import patch
+        key = "core0123456789abcdef0123456789ab"
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"PLA_CORE_API_KEY": key}):
+            path = record_failure(Path(folder), "retrieval_1", ValueError(f"https://api.example.org?apiKey {key}"))
+            self.assertNotIn(key, path.read_text(encoding="utf-8"))
+
     def test_unexpected_stage_error_keeps_user_message_and_points_to_traceback(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

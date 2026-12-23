@@ -20,8 +20,10 @@ from podcast_automate.research import reserve_call
 from podcast_automate.runner import manifest_path, outputs_valid
 from podcast_automate.script_models import ScriptReview, SeriesPlan
 from podcast_automate.scripting import run_script
-from podcast_automate.storage import digest, file_hash, init_project, project_hash, project_lock, read_yaml, write_json, write_yaml
+from podcast_automate.storage import (approval_hash, digest, file_hash, init_project, load_project, project_hash, project_lock,
+                                      read_yaml, write_json, write_yaml)
 from podcast_automate.studio import BriefProposal, Studio, audio_job_path
+from podcast_automate.studio_worker import perform
 from tests import script_fixtures as fixtures
 from tests.script_fixtures import example_script
 from tests.test_speech import response
@@ -222,6 +224,163 @@ class StudioParallelTests(unittest.TestCase):
         self.assertIn("Skript inzwischen geändert", row["error"])
         self.app.audio_queue("example", {"episode": "ep_004"})
         self.assertEqual(self.app.detail("example")["audio_queue"], [])
+
+    def queue(self, *episodes):
+        """Approved recordings that wait, as the Studio saves them, held so that nothing starts meanwhile."""
+        self.app.audio_queue("example", {"hold": True})
+        for episode in episodes:
+            self.assertTrue(self.app.start("example", self.approval(episode))["queued"])
+        self.app.audio_queue("example", {"hold": False})
+
+    def test_an_episode_whose_folder_went_to_the_archive_stops_neither_its_queue_nor_another_projects(self):
+        """Review 2026-12-23: a new outline's first episode moves the old series' folders to episodes/archive
+        (script_artifacts.archive_other_series). A queued recording of one of them raised FileNotFoundError on every
+        pass, so no recording of this or any later project started, and the page said „wartet auf einen Platz“."""
+        self.app.key = "test-key"
+        self.queue("ep_002", "ep_003")
+        other = self.recording_project("later_project", REMOTE)
+        write_json(self.workspace / "projects/later_project/studio/audio_queue.json",
+                   [{"episode": "ep_001", "queued_at": "2026-12-01T00:00:00+00:00", "data": other}])
+        (self.root / "episodes/archive/x").mkdir(parents=True)
+        (self.root / "episodes/ep_002").replace(self.root / "episodes/archive/x/ep_002")
+        with patch("podcast_automate.studio.subprocess.Popen", side_effect=self.process):
+            self.assertEqual(self.app.start_queued(), [("example", "ep_003"), ("later_project", "ep_001")])
+        row, = self.app.detail("example")["audio_queue"]
+        self.assertEqual((row["episode"], row["error_code"]), ("ep_002", "unknown_episode"))
+
+    def test_a_projects_broken_file_costs_a_scheduler_step_only_that_project(self):
+        self.app.key = "test-key"
+        other = self.recording_project("later_project", REMOTE)
+        write_json(self.workspace / "projects/later_project/studio/audio_queue.json",
+                   [{"episode": "ep_001", "queued_at": "2026-12-01T00:00:00+00:00", "data": other}])
+        for name in ("audio_queue.json", "revision_queue.json", "job.json", "paused_script.json"):
+            (self.root / "studio" / name).write_text("{broken", encoding="utf-8")
+        write_json(self.root / "studio/allowances.json", {"fresh_attempts": 1, "extra_calls": 0})
+        with patch("podcast_automate.studio.subprocess.Popen", side_effect=self.process), \
+                self.assertLogs("podcast_automate.studio", "WARNING"):
+            for step in (self.app.settle_jobs, self.app.resume_due, self.app.resume_after_login, self.app.apply_allowances,
+                         self.app.start_revisions):
+                self.assertFalse(step(), step.__name__)
+            self.assertEqual(self.app.start_queued(), [("later_project", "ep_001")])
+
+    def test_a_limit_saved_on_the_settings_page_leaves_every_waiting_approval_valid(self):
+        """Review 2026-12-23: the limits hold for every project and were part of what an approval named, so saving one
+        refused each waiting recording of the workspace with „Stimmen oder Auftrag geändert“."""
+        self.app.key = "test-key"
+        # As a Studio before saved it: bound to the whole brief. The next start of the Studio binds it anew.
+        write_json(self.root / "studio/audio_queue.json", [{"episode": "ep_001", "queued_at": "2026-12-01T00:00:00+00:00",
+                                                            "data": self.approval("ep_001")}])
+        self.app.bind_queued_approvals()
+        self.queue("ep_002")
+        write_json(self.workspace / "projects/.studio-settings.json", {
+            "research_limits": {**ResearchLimits().model_dump(), "model_calls": 1000}, "text_timeout_seconds": 3600})
+        self.assertNotEqual(project_hash(load_project(self.root)), project_hash(self.config))
+        with patch("podcast_automate.studio.subprocess.Popen", side_effect=self.process):
+            self.assertEqual(self.app.start_queued(), [("example", "ep_001"), ("example", "ep_002")])
+        for process, _, _ in self.app.audio_processes.values():
+            # The worker checks the same: run_episode_audio takes it as the approved brief.
+            self.assertEqual(json.loads(process.stdin.getvalue())["config_hash"], approval_hash(self.config))
+        # A changed brief still refuses, for a page that names either hash.
+        detail = self.app.detail("example")
+        write_yaml(self.root / "project.yaml", self.config.model_copy(update={"topic": "Anderes"}).model_dump(mode="json"))
+        for shown in ({"config_hash": detail["config_hash"]}, {"approval_config_hash": detail["approval_config_hash"]}):
+            with self.subTest(shown=list(shown)), self.assertRaises(AppError) as refused:
+                self.app.start("example", {**self.approval("ep_003"), **shown})
+            self.assertEqual(refused.exception.code, "inputs_changed")
+
+    def test_a_worker_that_does_not_start_leaves_the_approval_and_the_feedback_in_their_queues(self):
+        """Review 2026-12-23: the row was removed before the worker started, so a failed start lost it."""
+        self.app.key = "test-key"
+        self.queue("ep_001")
+        write_json(self.root / "studio/revision_queue.json", [{"episode": "ep_002", "queued_at": "2026-12-01T00:00:00+00:00",
+                   "data": {"action": "revise", "episode": "ep_002", "message": "Mehr Beispiele. " * 40}}])
+        with patch("podcast_automate.studio.subprocess.Popen", side_effect=OSError(8, "not enough memory")):
+            self.assertEqual(self.app.start_queued(), [])
+            self.assertEqual(self.app.start_revisions(), [])
+        detail = self.app.detail("example")
+        self.assertEqual([(row["episode"], row["error_code"]) for row in detail["audio_queue"]], [("ep_001", "worker_start")])
+        row, = detail["revision_queue"]
+        self.assertEqual((row["error_code"], row["message"]), ("worker_start", "Mehr Beispiele. " * 40))
+
+    def test_workers_an_earlier_studio_left_running_take_their_places(self):
+        """Review 2026-12-23: a Studio closed hard leaves its workers running, and the next one started queued
+        recordings beside them, past ElevenLabs' three requests and with a second Qwen on the same graphics card."""
+        self.app.key = self.app.elevenlabs_key = "test-key"
+        write_json(self.root / "studio/audio.json", ELEVEN)
+        for number, episode in enumerate(("ep_001", "ep_002", "ep_003"), 1):
+            write_json(audio_job_path(self.root, f"{number:032x}"), {
+                "id": f"{number:032x}", "action": "audio", "status": "running", "started_at": "2026-12-01T00:00:00+00:00",
+                "episode": episode, "provider": "elevenlabs_tts", "run": None})
+        other = self.project("renders_with_qwen")
+        write_json(other / "studio/job.json", {"id": "f" * 32, "action": "audio", "status": "running", "run": None})
+        workers = []
+
+        def earlier(root, path):
+            workers.append(self.process())
+            return workers[-1]
+        with patch.object(self.app, "external_worker", side_effect=earlier):
+            self.app.note_earlier_workers()
+        with patch("podcast_automate.studio.subprocess.Popen", side_effect=self.process) as launch:
+            self.assertTrue(self.app.start("example", self.approval("ep_004"))["queued"])
+            self.assertEqual(self.app.start_queued(), [])
+            with self.assertRaises(AppError) as busy:
+                self.app.start("example", self.approval("ep_001"))
+            self.assertEqual(busy.exception.code, "episode_busy")
+            self.assertEqual(self.app.detail("example")["audio_capacity"]["available"], 0)
+            self.assertFalse(self.app.ready_to_start(self.project("a_third"), gpu=True))
+            launch.assert_not_called()
+            for worker in workers:
+                worker.poll.return_value = 0
+            self.assertTrue(self.app.ready_to_start(self.workspace / "projects/a_third", gpu=True))
+            self.assertEqual(self.app.start_queued(), [("example", "ep_004")], "their places are free once they end")
+
+    def test_quitting_starts_no_waiting_recording_in_the_place_it_frees(self):
+        """Review 2026-12-23: the scheduler's pass after „Studio beenden“ gave the freed place to a queued recording,
+        which the same quit then killed, its approval gone."""
+        self.app.key = "test-key"
+        with patch("podcast_automate.studio.subprocess.Popen", side_effect=self.process) as launch:
+            for number in (1, 2, 3):
+                self.app.start("example", self.approval(f"ep_{number:03}"))
+            self.app.start("example", self.approval("ep_004"))
+            self.app.stopping = True
+            for process, _, _ in self.app.audio_processes.values():
+                process.poll.return_value = 0
+            self.assertEqual(self.app.start_queued(), [])
+            self.assertFalse(self.app.ready_to_start(self.root))
+            with self.assertRaises(AppError) as refused:
+                self.app.start("example", self.approval("ep_001"))
+        self.assertEqual((refused.exception.code, launch.call_count), ("studio_stopping", 3))
+        self.assertEqual([row.get("waiting") for row in self.app.detail("example")["audio_queue"]], ["place"])
+
+    def test_every_job_is_stopped_even_when_one_of_them_fails_to(self):
+        self.app.key = "test-key"
+        with patch("podcast_automate.studio.subprocess.Popen", side_effect=self.process):
+            for number in (1, 2, 3):
+                self.app.start("example", self.approval(f"ep_{number:03}"))
+        asked = []
+
+        def stop(project, job_id=None):
+            asked.append(job_id)
+            raise AppError("x", code=("no_active_job", "worker_stop", "no_active_job")[len(asked) - 1])
+        with patch.object(self.app, "stop", side_effect=stop), self.assertLogs("podcast_automate.studio", "WARNING"), \
+                self.assertRaises(AppError) as failed:
+            self.app.stop_all()
+        self.assertEqual((failed.exception.code, len(asked)), ("worker_stop", 3))
+
+    def test_a_montage_only_approval_travels_to_the_worker_also_through_the_queue(self):
+        self.app.key = "test-key"
+        self.app.audio_queue("example", {"hold": True})
+        self.app.start("example", {**self.approval("ep_001"), "montage_only": True})
+        self.app.start("example", self.approval("ep_002"))
+        self.app.audio_queue("example", {"hold": False})
+        with patch("podcast_automate.studio.subprocess.Popen", side_effect=self.process):
+            self.app.start_queued()
+        sent = [json.loads(process.stdin.getvalue()) for process, _, _ in self.app.audio_processes.values()]
+        self.assertEqual([(row["episode"], row.get("montage_only")) for row in sent], [("ep_001", True), ("ep_002", None)])
+        with patch("podcast_automate.studio_worker.run_episode_audio") as recorded:
+            for row in sent:
+                perform(self.root, row)
+        self.assertEqual([call.kwargs["keep_recorded_tags"] for call in recorded.call_args_list], [True, False])
 
     def test_a_held_queue_keeps_its_approvals_starts_nothing_and_can_be_reordered_and_emptied(self):
         """D-195, 2026-11-10: „alle freigeben“ clicked by mistake on Geld verstehen queued twelve recordings that could

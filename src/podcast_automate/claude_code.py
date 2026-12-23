@@ -53,8 +53,12 @@ MODEL_MINIMUM_CLI = {"claude-sonnet-5-5": (2, 1, 284), "claude-haiku-5-5": (2, 1
 # a schema's characters (review 2026-10-02: the raw length let a schema pass that the escaped line exceeded).
 MAX_SCHEMA_CHARS = 30_000
 MAX_COMMAND_LINE_CHARS = 32_766
+# A level in the user's environment that outranks ``--effort`` (CLI 2.1.330: "CLAUDE_CODE_EFFORT_LEVEL overrides effort
+# for this session"): the call would run at another level than its receipt, its checkpoint and its estimate name.
+CALL_ENV_DROPPED = ("CLAUDE_CODE_EFFORT_LEVEL",)
 # Per call. The CLI reports an equivalent value; a subscription call is not billed individually, an API-key call is.
-# The CLI checks it only after a model turn, so it bounds a runaway call, not the run's remaining money.
+# A call on the key gets less when its run has less money left (ClaudeCodeAdapter.limit_to). The CLI checks the cap only
+# after a model turn, so a call may pass it by one turn.
 MAX_BUDGET_USD = 12.0
 # Output cap per answer. CLI 2.1.92 has no table entry for claude-opus-5 and falls back to 32 000
 # tokens; this is the ceiling it accepts for that model id. When input and cap together would exceed
@@ -113,12 +117,18 @@ def claude_command(executable: str = "claude") -> list[str]:
                        "über das Claude-Abo anmelden.", code="claude_missing", status="blocked")
     path = Path(resolved)
     if path.suffix.lower() in {".cmd", ".bat", ".ps1"}:
-        # Avoid cmd.exe interpolation of npm shims; run the script with node directly.
-        script = path.parent / "node_modules/@anthropic-ai/claude-code/cli.js"
+        # Avoid cmd.exe interpolation of npm shims: run the package's own program directly. Since the package ships a
+        # native binary it has no cli.js any more (2.1.357, checked 2026-12-23: every npm install ended here).
+        package = path.parent / "node_modules/@anthropic-ai/claude-code"
+        native = package / "bin/claude.exe"
+        if native.is_file():
+            return [str(native)]
+        script = package / "cli.js"
         node = shutil.which("node")
         if node and script.is_file():
             return [node, str(script)]
-        raise AppError("Claude-Code-Shim nicht auflösbar. Native Installation oder npm-Installation verwenden.",
+        raise AppError(f"Claude Code ist über npm installiert, aber sein Programm fehlt unter {package}. Claude Code neu "
+                       "installieren: npm install -g @anthropic-ai/claude-code, oder nativ (claude.ai/install.ps1).",
                        code="unsupported_claude_launcher", status="blocked")
     return [str(path)]
 
@@ -128,10 +138,12 @@ def claude_environment(model=None) -> dict[str, str]:
     nothing that sends the call to a cloud provider or another endpoint (SUBSCRIPTION_ENV_DROPPED).
     The output cap is the model's (MODEL_OUTPUT_TOKENS); calls without a model answer nothing long."""
     environment = subscription_environment()
-    for name in SUBSCRIPTION_ENV_DROPPED:
+    for name in (*SUBSCRIPTION_ENV_DROPPED, *CALL_ENV_DROPPED):
         environment.pop(name, None)
+    # Without auto memory: the CLI otherwise loads the user's own Claude Code notes on the working folder into every
+    # call, and story sessions wrote six files into them (review 2026-12-23).
     environment.update({"DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
-                        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
                         "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(MODEL_OUTPUT_TOKENS.get(model, MAX_OUTPUT_TOKENS))})
     return environment
 
@@ -172,6 +184,14 @@ def login_status(command, *, timeout=20) -> dict:
     return {"logged_in": bool(data.get("loggedIn")) and result.returncode == 0,
             "auth_method": text("authMethod"), "subscription": text("subscriptionType"),
             "api_provider": text("apiProvider")}
+
+
+def subscription_login(auth_method) -> bool:
+    """Whether ``claude auth status`` names a login of the subscription: the claude.ai login, or the subscription's own
+    long-lived token (``claude setup-token``) in ``CLAUDE_CODE_OAUTH_TOKEN``, which the CLI reports as ``oauth_token``.
+    The CLI uses the same word for other bearer tokens, so it counts only while that variable is set."""
+    return auth_method == "claude.ai" or (
+        auth_method == "oauth_token" and bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()))
 
 
 def claude_block_window(message, *, rate_limit=None, now=None) -> tuple[datetime, str]:
@@ -243,7 +263,7 @@ def claude_block_window(message, *, rate_limit=None, now=None) -> tuple[datetime
 
 
 def classify_claude_failure(message, *, subtype=None, rate_limit=None, api_error=None,
-                            auth="subscription") -> AppError:
+                            auth="subscription", cap_usd=None, money_limited=False) -> AppError:
     """Map the CLI's error envelope to an actionable error without keeping its text.
 
     ``api_error`` is the CLI's category of a failed request from its last assistant event, such as
@@ -253,7 +273,9 @@ def classify_claude_failure(message, *, subtype=None, rate_limit=None, api_error
     login and a node warning into a quota block of every project until the weekly reset).
 
     With ``auth="api_key"`` the same causes get the codes of the billed provider: a rate limit is the API's, never
-    a subscription block, and an account without credit or a refused key stops the run (D-145).
+    a subscription block, and an account without credit or a refused key stops the run (D-145). ``cap_usd`` is the
+    ``--max-budget-usd`` such a call ran with (MAX_BUDGET_USD without it); ``money_limited`` says that the run's money
+    limit set it, so reaching it is the run's stop (``cost_limit_reached``, which offers a raise), not a call too large.
     """
     api = auth == "api_key"
     text = str(message or "")
@@ -298,8 +320,13 @@ def classify_claude_failure(message, *, subtype=None, rate_limit=None, api_error
                         "dann fortsetzen.", code="anthropic_credits", status="waiting_for_quota",
                         details={"provider": "claude_api", "reason": "credits"})
 
+    cap_usd = MAX_BUDGET_USD if cap_usd is None else cap_usd
+    if api and money_limited and ("max_budget" in sub or mentions(lower, "maximum budget")):
+        return AppError(f"Der Claude-Aufruf hat die letzten {cap_usd:g} USD der Kostengrenze dieses Laufs verbraucht; er "
+                        "wurde abgerechnet, die Antwort aber nicht übernommen. Der bisherige Stand bleibt gespeichert; "
+                        "eine höhere Grenze lässt den Lauf weiterarbeiten.", code="cost_limit_reached", status="blocked")
     if api and ("max_budget" in sub or mentions(lower, "maximum budget")):
-        return AppError(f"Der Claude-Aufruf hat die Kostenobergrenze von {MAX_BUDGET_USD:g} USD je Aufruf erreicht und "
+        return AppError(f"Der Claude-Aufruf hat die Kostenobergrenze von {cap_usd:g} USD je Aufruf erreicht und "
                         "wurde abgerechnet, die Antwort aber nicht übernommen. Den Umfang des Aufrufs prüfen.",
                         code="claude_budget_cap", status="blocked")
     if api and category in CREDIT_API_ERRORS:
@@ -361,6 +388,8 @@ class ClaudeCodeAdapter:
         self.reasoning_effort = validate_reasoning(reasoning_effort, provider=self.provider, model=self.model)
         self.cancel_check = cancel_check
         self.max_budget_usd = max_budget_usd
+        # Whether the run's remaining money, not the cap per call, set max_budget_usd (limit_to).
+        self.money_limited = False
         key = "" if auth == "subscription" else (api_key if api_key is not None else
                                                  os.environ.get("ANTHROPIC_API_KEY", "")).strip()
         if key and any(not 33 <= ord(c) <= 126 for c in key):
@@ -370,6 +399,11 @@ class ClaudeCodeAdapter:
 
     def command(self) -> list[str]:
         return claude_command()
+
+    def limit_to(self, left):
+        """Cap a billed call at the money its run has left (provider_pool.money_left); None leaves the cap as it is."""
+        if left is not None and left < self.max_budget_usd:
+            self.max_budget_usd, self.money_limited = max(0.01, round(left, 2)), True
 
     def require_key(self):
         if self.auth == "api_key" and not self._key.get_secret_value():
@@ -387,7 +421,7 @@ class ClaudeCodeAdapter:
         if not status["logged_in"]:
             raise AppError("Bitte zuerst mit dem Claude-Abo anmelden: claude auth login",
                            code="authentication_required", status="blocked")
-        if status["auth_method"] != "claude.ai":
+        if not subscription_login(status["auth_method"]):
             raise AppError("Keine bestätigte Claude-Abo-Anmeldung (claude.ai). API-Key-Anmeldungen werden nicht "
                            "verwendet; der Aufruf wurde nicht gestartet.", code="subscription_required", status="blocked")
         if status.get("api_provider") not in FIRST_PARTY:
@@ -485,12 +519,9 @@ class ClaudeCodeAdapter:
         except BaseException:
             activity.finish("interrupted")
             raise
-        if api and (secret in result.stdout or secret in result.stderr):
-            activity.finish("credential_in_response")
-            raise AppError("Die Claude-Ausgabe enthält den API-Key und wird nicht gespeichert.",
-                           code="credential_in_response", status="blocked")
         events = []
-        for line in result.stdout.splitlines():
+        # Only a newline ends an event: str.splitlines also cuts at U+0085, which JSON leaves unescaped inside a text.
+        for line in result.stdout.split("\n"):
             try:
                 event = provider_json(line)
             except json.JSONDecodeError:
@@ -500,8 +531,20 @@ class ClaudeCodeAdapter:
         final = next((e for e in reversed(events) if e.get("type") == "result"), None) or {}
         cost = final.get("total_cost_usd")
         cost = cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
-        # What the call costs the key's owner, kept on failures too; a subscription call bills nothing (D-148).
-        billed = {"billed_usd": cost} if api and cost is not None and cost >= 0 else {}
+        # What the call costs the key's owner, kept on failures too; a subscription call bills nothing (D-148). A call
+        # that reached the model and ended without a cost (the CLI died before its result line) may be billed all the
+        # same: it counts at the estimate, never as free (review 2026-12-23).
+        reached = any(e.get("type") == "stream_event" or (e.get("type") == "assistant" and not e.get("error"))
+                      for e in events) or (bool(events) and not final)
+        billed = {} if not api else ({"billed_usd": cost} if cost is not None and cost >= 0 else
+                                     {"billed_unknown": True} if reached else {})
+        if api and (secret in result.stdout or secret in result.stderr):
+            activity.finish("credential_in_response")
+            failure = AppError("Die Claude-Ausgabe enthält den API-Key und wird nicht gespeichert.",
+                               code="credential_in_response", status="blocked", details=dict(billed))
+            write_json(directory / "failure.json", {"code": failure.code, "message": str(failure), "model": self.model,
+                                                    "prompt_version": prompt_version, **billed})
+            raise failure
         limits = [e["rate_limit_info"] for e in events
                   if e.get("type") == "rate_limit_event" and isinstance(e.get("rate_limit_info"), dict)]
         # The window and reset of a block come from the event that refused the request, never from a warning.
@@ -530,7 +573,8 @@ class ClaudeCodeAdapter:
             api_errors = [e["error"] for e in events if e.get("type") == "assistant" and isinstance(e.get("error"), str)]
             api_error = api_errors[-1][:40] if api_errors else None
             failure = classify_claude_failure(message, subtype=final.get("subtype"), rate_limit=limit_event,
-                                              api_error=api_error, auth=self.auth)
+                                              api_error=api_error, auth=self.auth, cap_usd=self.max_budget_usd,
+                                              money_limited=self.money_limited)
             failure.details.update(billed)
             # Keep a useful failure receipt without persisting raw provider output or prompts.
             receipt = {"code": failure.code, "message": str(failure), "exit_code": result.returncode,
@@ -557,7 +601,7 @@ class ClaudeCodeAdapter:
                                "übernommen.", code="claude_api_auth_mismatch", status="blocked")
             # It ran on a login, so the key was not billed for it.
             write_json(directory / "failure.json", {"code": failure.code, "message": str(failure),
-                                                    **{k: v for k, v in receipt.items() if k != "billed_usd"}})
+                                                    **{k: v for k, v in receipt.items() if k not in billed}})
             raise failure
         payload = final.get("structured_output")
         if payload is None:
@@ -581,8 +625,11 @@ class ClaudeCodeAdapter:
         research_performed = bool(search_items) or server_searches > 0
         if search and not research_performed:
             activity.finish("search_not_observed")
-            raise AppError("Kein Websuch-Ereignis im Claude-Lauf nachgewiesen. Recherche nicht übernommen.",
-                           code="search_not_observed", status="blocked", details=dict(billed))
+            failure = AppError("Kein Websuch-Ereignis im Claude-Lauf nachgewiesen. Recherche nicht übernommen.",
+                               code="search_not_observed", status="blocked", details=dict(billed))
+            # Charged model work: without this receipt a resume refunded the call (research.reconcile_budget).
+            write_json(directory / "failure.json", {"code": failure.code, "message": str(failure), **receipt})
+            raise failure
         model_usage = final.get("modelUsage") if isinstance(final.get("modelUsage"), dict) else {}
         last_limit = limits[-1] if limits else None
         metadata = {
@@ -624,8 +671,10 @@ class ClaudeCodeAdapter:
                              "separately_billed_cost": cost, "cost_currency": "USD", "api_key_source": key_source})
             if secret in output.model_dump_json():
                 activity.finish("credential_in_response")
-                raise AppError("Modellantwort enthält Zugangsdaten und wird nicht gespeichert.",
-                               code="credential_in_response", status="blocked", details=dict(billed))
+                failure = AppError("Modellantwort enthält Zugangsdaten und wird nicht gespeichert.",
+                                   code="credential_in_response", status="blocked", details=dict(billed))
+                write_json(directory / "failure.json", {"code": failure.code, "message": str(failure), **receipt})
+                raise failure
         write_json(directory / "metadata.json", metadata)
         write_json(directory / "response.json", output.model_dump(mode="json"))
         activity.finish("completed")

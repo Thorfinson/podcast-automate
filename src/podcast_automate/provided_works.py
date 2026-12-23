@@ -17,7 +17,7 @@ from pathlib import Path
 from .errors import AppError
 from .models import now
 from .research_models import SourceCandidate
-from .storage import inside, read_text, write_json
+from .storage import file_lock, inside, read_text, write_json
 
 MANIFEST = "inputs/works.json"
 FOLDER = "inputs/works"
@@ -25,12 +25,25 @@ FOLDER = "inputs/works"
 MAX_WORK_BYTES = 150 * 1024 * 1024
 
 
+def work_id(sha: str, citation: str) -> str:
+    """A work is a file with its citation: one scan can hold two works, and a corrected citation is a new row."""
+    return "work_" + hashlib.sha256(f"{sha}\n{citation}".encode()).hexdigest()[:16]
+
+
 def inventory(root: Path) -> list[dict]:
+    """The provided works, each with an id of its own. Rows stored until 2026-12-23 keep theirs, the file's checksum;
+    a second row of the same file, which had the same id and so was never adopted, reads as today's id."""
     path = inside(root, MANIFEST)
     if not path.exists():
         return []
     rows = json.loads(read_text(path))
-    return rows if isinstance(rows, list) else []
+    found, seen = [], set()
+    for row in rows if isinstance(rows, list) else []:
+        if row.get("id") in seen:
+            row = {**row, "id": work_id(row["sha256"], row["citation"])}
+        seen.add(row.get("id"))
+        found.append(row)
+    return found
 
 
 def work_path(root: Path, row: dict) -> Path:
@@ -39,22 +52,28 @@ def work_path(root: Path, row: dict) -> Path:
     return inside(root, row["path"])
 
 
+def is_epub(raw: bytes) -> bool:
+    """An e-book (EPUB, D-198) by its content: a zip whose first entry is ``mimetype``, with or without the extra field
+    some programs write before its value, or one with an EPUB's container file."""
+    return raw.startswith(b"PK\x03\x04") and (
+        raw[30:38] == b"mimetype" and b"application/epub+zip" in raw[38:600] or b"META-INF/container.xml" in raw)
+
+
 def file_kind(raw: bytes) -> str:
     """The format of an uploaded work by its content: PDF, an e-book (EPUB, D-198), a saved web page, or plain text."""
     if raw.startswith(b"%PDF-"):
         return ".pdf"
-    if raw.startswith(b"PK\x03\x04") and b"mimetypeapplication/epub+zip" in raw[:200]:
+    if is_epub(raw):
         return ".epub"
-    head = raw[:4000].lower()
-    if b"<html" in head or b"<!doctype html" in head:
+    # Any charset a text editor saves (UTF-8, UTF-16 with its mark, Windows-1252), read as the import reads it. Until
+    # 2026-12-23 a UTF-8 file was refused when byte 100,000 stood inside an umlaut.
+    from .sources import beginning, binary, decoded
+    text = decoded(beginning(raw, 100_000))
+    head = text[:4000].lower()
+    if "<html" in head or "<!doctype html" in head:
         return ".html"
-    if b"\x00" in raw[:100_000]:
+    if binary(text):
         raise AppError("Bitte das Werk als PDF, EPUB, gespeicherte Webseite oder Textdatei hochladen.", code="invalid_work")
-    try:
-        raw[:100_000].decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise AppError("Bitte das Werk als PDF, EPUB, gespeicherte Webseite oder Textdatei hochladen.",
-                       code="invalid_work") from exc
     return ".txt"
 
 
@@ -77,25 +96,43 @@ def add(root: Path, raw: bytes, *, citation: str, tasks=(), run_id: str | None =
         pending = path.with_suffix(suffix + ".pending")
         pending.write_bytes(raw)
         pending.replace(path)
-    rows = inventory(root)
-    row = next((r for r in rows if r["sha256"] == sha and r["citation"] == citation), None)
-    if row is None:
-        row = {"id": f"work_{sha[:16]}", "citation": citation, "path": path.relative_to(root).as_posix(), "sha256": sha,
-               "bytes": len(raw), "added_at": now(), "tasks": tasks, "run_id": run_id, **({"source": source} if source else {})}
-        rows.append(row)
-    else:
-        # The same file for one more question: the question joins; the run adopts the work once.
-        row["tasks"] = sorted({*row["tasks"], *tasks})
-        if source:
-            row["source"] = source
-    write_json(inside(root, MANIFEST), rows)
+    # Two uploads at the same time read the same list, and the later one wrote the earlier one's row away.
+    with file_lock(inside(root, MANIFEST + ".lock"), timeout=30):
+        rows = inventory(root)
+        row = next((r for r in rows if r["sha256"] == sha and r["citation"] == citation), None)
+        if row is None:
+            row = {"id": work_id(sha, citation), "citation": citation, "path": path.relative_to(root).as_posix(),
+                   "sha256": sha, "bytes": len(raw), "added_at": now(), "tasks": tasks, "run_id": run_id,
+                   **({"source": source} if source else {})}
+            rows.append(row)
+        else:
+            # The same file for one more question: the question joins, and the run tries it with the work too.
+            row["tasks"] = sorted({*row["tasks"], *tasks})
+            if source:
+                row["source"] = source
+        write_json(inside(root, MANIFEST), rows)
     return row
+
+
+YEAR = r"(1[5-9]\d\d|20\d\d)"
+# Years in a citation that do not date it: a span („1500 bis 1650“, pages 1520–1550), an address, a day of access.
+NO_YEAR = re.compile(r"\b\d{3,4}\s*(?:-|–|—|\bbis\b|\bto\b|\bund\b|\band\b)\s*\d{2,4}\b|https?://\S+|\b10\.\d{4,9}/\S+"
+                     r"|\b(?:abgerufen|zugriff|accessed|retrieved)\b[^;)]*", re.I)
+
+
+def cited_year(citation: str) -> str:
+    """The year a citation dates the work with: the first in parentheses („Weber (1905)“), else the last one. The first
+    year in the text dated „Thüringen 1500 bis 1650. Weimar 1998“ four centuries early (2026-12-23)."""
+    text = NO_YEAR.sub(" ", citation)
+    # Several volumes are dated by a span („Hannover 1879–1884“): its first year, when the citation has no other.
+    years = (re.findall(rf"\((?:[^()]{{0,60}}\D)?{YEAR}[a-z]?\)", text) or re.findall(rf"\b{YEAR}[a-z]?\b", text)[-1:]
+             or re.findall(rf"\b{YEAR}\s*[-–—]\s*\d{{2,4}}\s*\)?\.?$", citation))
+    return years[0] if years else ""
 
 
 def candidate(row: dict) -> SourceCandidate:
     """The search-free candidate a provided work is imported as: the editor's citation is its title."""
-    year = re.search(r"\b(1[5-9]\d\d|20\d\d)\b", row["citation"])
-    return SourceCandidate(url=row["path"], title=row["citation"], authors=[], published_date=year.group(1) if year else "",
+    return SourceCandidate(url=row["path"], title=row["citation"], authors=[], published_date=cited_year(row["citation"]),
                            rationale="Provided by the editor (library or purchase).", primary_source=True,
                            source_type="primary_work")
 
@@ -178,7 +215,10 @@ def refused_sources(state_path: Path) -> dict:
                 for failure in receipt.get("retrieval_failures") or []:
                     url, reason = failure.get("source") or "", failure.get("reason") or ""
                     status = REFUSED.search(reason)
-                    if not url.startswith(("http://", "https://")) or not (status or failure.get("code") == "source_access_blocked"):
+                    # Receipts written until 2026-12-23 hold every failure of the whole run; only the addresses this
+                    # search itself named belong to the question (37 of 914 questions listed on the page's rows did).
+                    if url not in titles or not url.startswith(("http://", "https://")) or not (
+                            status or failure.get("code") == "source_access_blocked"):
                         continue
                     entry = found.setdefault(url, {"source": url, "title": titles.get(url) or "",
                                                    "status": int(status.group(1)) if status else None, "tasks": []})

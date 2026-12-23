@@ -9,10 +9,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from podcast_automate.cli import main
+from podcast_automate import attachments
 from podcast_automate.models import TopicBrief
 from podcast_automate.project_versions import create_version, imported_library, view
 from podcast_automate.research import latest_research_run
-from podcast_automate.storage import init_project, read_yaml, write_json, write_yaml
+from podcast_automate.research_models import SourceDocument
+from podcast_automate.storage import file_hash, init_project, read_yaml, write_json, write_yaml
+from podcast_automate.sources import load_library
 from podcast_automate.studio import make_server
 
 COMPLETED = "run_20260901_000000_000000_aaaaaaaa"
@@ -24,10 +27,19 @@ WORK = "inputs/works/" + "b" * 64 + ".pdf"
 def research_run(root, run_id, status):
     """A research run as far as a new version reads it: its manifest and one stored source."""
     write_yaml(root / "runs" / run_id / "run_manifest.yaml", {"run_id": run_id, "kind": "research", "status": status})
-    for kind, name in (("processed", "src_a.json"), ("raw", "src_a.html")):
-        path = root / "sources" / kind / run_id / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(run_id, encoding="utf-8")
+    stored_source(root, run_id, "src_a.html", run_id)
+
+
+def stored_source(root, run_id, name, text, **fields):
+    raw = root / "sources/raw" / run_id / name
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    raw.write_text(text, encoding="utf-8")
+    document = SourceDocument(**{
+        "id": raw.stem, "type": "pdf" if name.endswith(".pdf") else "html", "title": "A source", "authors": [],
+        "published_date": "", "imported_at": "x", "url": f"https://example.org/{name}", "final_url": f"https://example.org/{name}",
+        "reliability_note": "x", "uncertainties": [], "raw_path": raw.relative_to(root).as_posix(), "raw_hash": file_hash(raw),
+        "text_hash": "t", "sections": [{"id": "sec_a", "text": "Text."}], **fields})
+    write_json(root / "sources/processed" / run_id / f"{raw.stem}.json", document.model_dump(mode="json"))
 
 
 class VersionCase(unittest.TestCase):
@@ -95,6 +107,35 @@ class CreateVersionTests(VersionCase):
                                         "library": {"run_id": COMPLETED, "documents": 1, "from_version": 1}})
         self.assertEqual(latest_research_run(target), COMPLETED)
         self.assertEqual(sorted(path.name for path in self.projects.iterdir()), sorted(["a-podcast", target.name]))
+
+    def test_a_removed_attachment_stays_behind(self):
+        """The old project keeps the text for the calls that read it; until 2026-12-23 the new version got it too."""
+        write_json(self.root / "inputs/attachments.json", [])
+        write_yaml(self.root / "project.yaml", {**read_yaml(self.root / "project.yaml"), "local_sources": ["notes/own.txt"]})
+        (self.root / "inputs/works.json.lock").write_bytes(b"")
+        target = create_version(self.root)
+        self.assertTrue((self.root / UPLOAD).is_file())
+        self.assertFalse((target / UPLOAD).exists())
+        self.assertEqual(attachments.inventory(target), [])
+        self.assertTrue((target / WORK).is_file())
+        self.assertFalse((target / "inputs/works.json.lock").exists())
+
+    def test_the_library_is_named_as_the_old_searches_named_it_and_counts_what_it_offers(self):
+        """The searches' candidates stay in the old project's run, so a PDF would have kept its file name as its title;
+        and the count held the editor's own files, which never join a library."""
+        stored_source(self.root, COMPLETED, "src_b.pdf", "%PDF-1.4", title="untitled", published_date="2011-01-01",
+                      date_basis="document")
+        stored_source(self.root, COMPLETED, "src_own.html", "own notes", url="", final_url="", source_type="idea")
+        write_json(self.root / "runs" / COMPLETED / "discovery.json", {"candidates": [
+            {"url": "https://example.org/src_b.pdf", "title": "Wages and Prices", "authors": ["Jane Doe"],
+             "published_date": "1987", "rationale": "x", "primary_source": True}]})
+        target = create_version(self.root)
+        self.assertEqual(view(target)["library"]["documents"], 2)
+        found = {document.id: document for document in load_library(target, COMPLETED).values()}
+        self.assertEqual({key: (d.title, d.published_date) for key, d in found.items()},
+                         {"src_a": ("A source", ""), "src_b": ("Wages and Prices", "1987")})
+        old = json.loads((self.root / f"sources/processed/{COMPLETED}/src_b.json").read_text(encoding="utf-8"))
+        self.assertEqual(old["title"], "untitled", "the old version stays as it was")
 
     def test_versions_count_up_per_podcast_and_carry_the_library_on(self):
         second = create_version(self.root)

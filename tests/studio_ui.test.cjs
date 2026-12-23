@@ -1410,7 +1410,8 @@ test('host names are edited in the speech panel and saved as a pair or not at al
   assert.equal(body.config_hash,'cfg');
   assert.deepEqual(body.spoken_forms.entries,[{written:'H800',spoken:'H achthundert'}]);
   assert.equal(JSON.stringify(body.audio_settings),app.run('JSON.stringify(currentAudio())'),'the settings page\'s audio choice goes back unchanged');
-  app.run(`$('host-name-b').value='';`);
+  // The page drew the saved names again; the editor empties the second one.
+  app.run(`$('host-name-a').value='Lena';$('host-name-b').value='';`);
   const before=app.requests.length;
   await assert.rejects(app.run('saveSpeechSettings()'),/Beide Hostnamen/);
   assert.equal(app.requests.length,before);
@@ -2966,14 +2967,15 @@ test('the queue on the open page follows the server when its rows change without
     audio_queue:[{episode:'ep_005',position:1,error:'Skript inzwischen geändert.',error_language:'de'}]});
   await app.run('pollOnce()');
   assert.equal(app.run('project.audio_queue.length'),1);
-  const box=app.elements.get('audio-queue').innerHTML;
+  const queue=()=>/<div id="audio-queue">([\s\S]*?)<\/section>/.exec(app.elements.get('content').innerHTML)?.[1]||'';
+  const box=queue();
   assert.ok(box.includes('Warteschlange der Vertonung · 1')&&box.includes('startet nicht: Skript inzwischen geändert.'),box);
   assert.ok(!box.includes('Folge ep_004'));
   assert.ok(!app.requests.some(r=>r.path==='/api/projects/p'),'the light status carries the queue, no full load needed');
   // Held elsewhere, the open page says so too.
   app.responses.set('/api/projects/p/status',{...p,episodes:undefined,audio_queue:[],audio_queue_held:true});
   await app.run('pollOnce()');
-  assert.ok(app.elements.get('audio-queue').innerHTML.includes('Warteschlange fortsetzen'));
+  assert.ok(queue().includes('Warteschlange fortsetzen'));
 });
 
 test('recordings out of date only for the music are assembled again on their own, without the episodes never voiced',()=>{
@@ -3218,6 +3220,12 @@ test('a third host on ElevenLabs needs a voice of its own: the selects, the appr
   assert.match(app.run('audioBlockReason("ep_001")'),/^Für Ea-nasir zuerst eine Stimme wählen/);
   assert.ok(card().includes('Ea-nasir: noch keine Stimme gewählt'));
   assert.ok(app.run(`renderOwnAudio(currentAudio())`).includes('id="own-voice-c"'),'the project\'s own choice takes the third voice too');
+  // An episode written before the third host joined needs no voice for it (D-288).
+  const two="{script:{episode_id:'ep_001',title:'T',segments:[{speaker_id:'host_a'},{speaker_id:'host_b'}]},expression:{tags:0,backchannels:0}}";
+  app.run(`project.episodes=[${two}];`);
+  assert.equal(app.run('audioBlockReason("ep_001")'),'');
+  assert.ok(!app.run(`renderApprovalCard(project.episodes[0],currentAudio(),true)`).includes('Ea-nasir'));
+  app.run(`project.episodes=[];`);
   // A chosen account voice stays selectable before the account's list is loaded, so saving the page keeps it.
   app.run(`project.audio_settings.third_voice='LeoVoice0123456789ab';`);
   assert.ok(app.run(`renderThirdVoice(currentAudio(),audioCatalog().elevenlabs_tts,[])`).includes('<option value="LeoVoice0123456789ab" selected>'));
@@ -3324,7 +3332,7 @@ test('refused sources are listed to open in the browser and uploaded back at the
   const panel=app.run('worksPanel()');
   assert.ok(panel.includes('Gesperrte Quellen · 3'));
   assert.ok(panel.includes('<a href="https://www.publisher.example/paper" target="_blank" rel="noopener noreferrer">The paper the question needs</a></strong> <span class="tag">HTTP 403</span> <span class="hint">publisher.example</span>'));
-  assert.ok(panel.includes('>springer.example</a></strong> <span class="tag">Bot-Schutz</span>'),'without a title the host names it');
+  assert.ok(panel.includes('>springer.example</a></strong> <span class="tag">Bot-Schutz oder Anmeldung</span>'),'without a title the host names it');
   assert.ok(panel.includes('data-refused-index="0"')&&!panel.includes('data-refused-index="2"'),'an uploaded one offers no second upload');
   assert.ok(!panel.includes('Weitere hochgeladene Werke'),'its upload is not listed again among the others');
   assert.ok(panel.includes('accept=".pdf,.epub,.html,.htm,.txt"'));
@@ -4900,4 +4908,477 @@ test('a local source outside the project folder has its own card that leads to t
   assert.ok(card.includes('../notes.md'),'the message names the file');
   const en=studio({language:'en'});
   assert.equal(en.run(`stopInfo({status:'blocked',action:'research',stop:{code:'local_source_outside'},run:{run_id:'r',kind:'research',stages:{}}})`).title,'Local source outside the project');
+});
+
+// Findings of the UI review, 2026-12-22.
+
+// A page whose fields behave like a browser's: drawing the content gives every field in it the value its markup names,
+// and the fields drawn before are gone. The elements outside the content stay the harness's own.
+function browserPage(app) {
+  const content=app.run('$("content")'), text=value=>value.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&');
+  const attribute=(tag,name)=>{const found=new RegExp(`\\s${name}="([^"]*)"`).exec(tag);return found?text(found[1]):undefined;};
+  let markup='', fields=new Map();
+  const add=(tagName,tag,value,more={})=>{
+    const id=attribute(tag,'id');if(!id)return;
+    const dataset={};for(const m of tag.matchAll(/\sdata-([\w-]+)="([^"]*)"/g))dataset[m[1].replace(/-(\w)/g,(_,c)=>c.toUpperCase())]=text(m[2]);
+    const checked=/\schecked\b/.test(tag);
+    fields.set(id,{id,tagName,type:attribute(tag,'type')||'',value,defaultValue:value,checked,defaultChecked:checked,dataset,hidden:/\shidden\b/.test(tag),
+      focus(){},scrollIntoView(){},addEventListener(){},closest(){return null;},...more});
+  };
+  Object.defineProperty(content,'innerHTML',{configurable:true,get:()=>markup,set:html=>{
+    for(const id of fields.keys())app.elements.delete(id);
+    markup=html;fields=new Map();
+    for(const m of html.matchAll(/<input([^>]*)>/g))add('INPUT',m[1],attribute(m[1],'value')??'');
+    for(const m of html.matchAll(/<textarea([^>]*)>([\s\S]*?)<\/textarea>/g))add('TEXTAREA',m[1],text(m[2]));
+    for(const m of html.matchAll(/<select([^>]*)>([\s\S]*?)<\/select>/g)){
+      const options=[...m[2].matchAll(/<option([^>]*)>([^<]*)/g)].map(o=>({value:attribute(o[1],'value')??o[2],defaultSelected:/\sselected\b/.test(o[1])}));
+      add('SELECT',m[1],(options.find(o=>o.defaultSelected)||options[0])?.value??'',{options});
+    }
+    for(const m of html.matchAll(/data-approves="([^"]*)"[^>]*><input id="([^"]+)"/g))
+      if(fields.has(m[2]))fields.get(m[2]).closest=()=>({dataset:{approves:text(m[1])}});
+    for(const [id,field] of fields)app.elements.set(id,field);
+  }});
+  content.querySelectorAll=selector=>selector.startsWith('input[id]')?[...fields.values()]:
+    selector.startsWith('[id^=')?[...fields.values()].filter(f=>[...selector.matchAll(/\[id\^="([^"]+)"\]/g)].some(m=>f.id.startsWith(m[1]))):[];
+  return {field:id=>fields.get(id),html:()=>markup};
+}
+const posts=(app,path)=>app.requests.filter(r=>r.path===path&&r.options?.method==='POST').map(r=>JSON.parse(r.options.body));
+const readable=(id,extra={})=>({script:{episode_id:id,title:`Folge ${id}`,chapters:[{chapter_id:'c',title:'Anfang'}],
+  segments:[{segment_id:id+'_s1',chapter_id:'c',speaker_id:'host_a',text:'Ein Satz.'},{segment_id:id+'_s2',chapter_id:'c',speaker_id:'host_b',text:'Noch einer.'}]},
+  hash:'h-'+id,readable_hash:'r-'+id,audio:[],audio_stale:[],audio_current:false,metrics:{words:10,estimated_minutes:1},spoken_overrides:{},...extra});
+const readerProject=(extra={})=>({...raceProject('a'),outline:null,spoken_forms:{entries:[]},reader_state:{},episodes:['ep_001','ep_002','ep_003'].map(id=>readable(id)),...extra});
+
+test('an approval sends the texts its card was drawn with, not the ones a revision published since',async()=>{
+  const app=studio();
+  await settled();
+  const A={...raceProject('a'),approval_config_hash:'brief-a'};
+  app.responses.set('/api/projects/a',A);app.responses.set('/api/projects/a/start',{queued:false});
+  app.run(`boot.google_key_available=true;boot.capabilities={parallel_audio:true};project=${JSON.stringify(A)};overviewPage=false;step=PAGE.audio;render();`);
+  // The project behind the card changes without a drawing: a new text for ep_002, a fourth episode, ep_003 recorded.
+  app.run(`project.episodes[1].hash='h-new';project.episodes.push({...structuredClone(project.episodes[0]),hash:'h-4',script:{...project.episodes[0].script,episode_id:'ep_004'}});project.episodes[2].audio_current=true;`);
+  assert.equal(app.run(`audioRequest('ep_002').script_hash`),'h-new','an episode the single card does not show has no shown state');
+  assert.equal(app.run(`project.episodes[0].hash='h-one';audioRequest('ep_001').script_hash`),'h-ep_001','the card showed the earlier text');
+  app.run(`$('audio-approve-all').checked=true;`);
+  await tap(app,{action:'audio-all'});
+  const sent=posts(app,'/api/projects/a/start');
+  assert.deepEqual(sent.map(r=>[r.episode,r.script_hash]),[['ep_001','h-ep_001'],['ep_002','h-ep_002']],'the shown list without what is recorded meanwhile, never an unseen episode');
+  assert.ok(sent.every(r=>r.approve_audio===true&&r.approval_config_hash==='brief-a'&&r.config_hash==='c-a'));
+  // A server without the brief's own fingerprint gets the field it knows alone.
+  app.run('delete project.approval_config_hash;render();');
+  assert.ok(!('approval_config_hash' in app.run(`audioRequest('ep_001')`)));
+});
+
+test('an approval the server calls outdated shows the current state, and a batch says how far it came',async()=>{
+  const app=studio();
+  await settled();
+  const A=raceProject('a'), newer={...structuredClone(A)};newer.episodes[0].hash='h-new';
+  app.responses.set('/api/projects/a',newer);
+  app.failures.set('/api/projects/a/start',{status:409,body:{error:'Der Text hat sich geändert.',code:'conflict',message_language:'de'}});
+  app.run(`boot.google_key_available=true;boot.capabilities={parallel_audio:true};project=${JSON.stringify(A)};overviewPage=false;step=PAGE.audio;render();$('audio-approval').checked=true;`);
+  await tap(app,{action:'audio'});
+  assert.equal(app.run('project.episodes[0].hash'),'h-new','the page shows what the server holds');
+  assert.ok(app.elements.get('notice').textContent.includes('Der Text hat sich geändert.'));
+  assert.equal(app.run(`audioRequest('ep_001').script_hash`),'h-new','and the next approval covers it');
+  // Half-way through a batch: one approval went through, the second is refused.
+  app.run(`$('audio-approve-all').checked=true;globalThis.calls=0;globalThis.keep=projectApi;
+    projectApi=async(s,path,body)=>{if(path!=='/start')return keep(s,path,body);if(calls++)throw Object.assign(new Error('Belegt.'),{status:409,language:'de'});return {queued:true};};`);
+  await tap(app,{action:'audio-all'});
+  assert.equal(app.elements.get('notice').textContent,'1 von 3 Freigaben sind angekommen, dann kam eine Ablehnung: Belegt. Bitte die Karte neu prüfen und den Rest noch einmal freigeben.');
+});
+
+test('a tick on an approval falls when its card shows something else, and stays while it does not',()=>{
+  const app=studio(), page=browserPage(app), A=raceProject('a');
+  app.run(`boot.google_key_available=true;boot.capabilities={parallel_audio:true};project=${JSON.stringify(A)};overviewPage=false;step=PAGE.audio;render();`);
+  page.field('audio-approval').checked=true;
+  app.run(`project.style_notes='neu';drawnPage='';refreshPage();`);
+  assert.equal(page.field('audio-approval').checked,true,'nothing the approval covers has changed');
+  app.run(`project.episodes[0].hash='h-new';drawnPage='';refreshPage();`);
+  assert.equal(page.field('audio-approval').checked,false,'a new text is read and ticked anew');
+});
+
+test('a button pressed twice starts its job once',async()=>{
+  const app=studio();
+  await settled();
+  // While the project works a revision is queued, never refused, so nothing else stopped the second press.
+  const A=readerProject({revision_queue:[],job:{id:'j1',action:'episodes',status:'running',started_at:new Date().toISOString(),run:{run_id:'r1',kind:'script',stages:{}}}});
+  app.responses.set('/api/projects/a',A);app.responses.set('/api/projects/a/start',{queued:true,position:1});
+  app.run(`project=${JSON.stringify(A)};overviewPage=false;step=PAGE.scripts;render();$('script-feedback').value='Kürzer.';`);
+  const release=app.hold('/api/projects/a/start'), button={dataset:{action:'revise'},hasAttribute(){return false;}};
+  const click=()=>app.events.get('document:click')({target:{closest:selector=>selector==='button'?button:null}});
+  click();await settled();click();await settled();
+  // Another button of the page that starts something meanwhile is refused with the reason, not sent.
+  await tap(app,{action:'revise'});
+  assert.equal(app.elements.get('notice').textContent,app.run('tp("audio.block.starting")'));
+  release();await settled();await settled();
+  assert.equal(posts(app,'/api/projects/a/start').length,1);
+  // So for every other button: an approval pressed twice is sent once, and works again once it was answered.
+  app.responses.set('/api/projects/a/revision_queue',{revision_queue:[],revisions_held:false});
+  const freed=app.hold('/api/projects/a/revision_queue');button.dataset={action:'unqueue-revision',key:'k1'};
+  click();await settled();click();await settled();freed();await settled();await settled();
+  assert.equal(posts(app,'/api/projects/a/revision_queue').length,1);
+  click();await settled();await settled();
+  assert.equal(posts(app,'/api/projects/a/revision_queue').length,2);
+});
+
+test('a poll takes over everything the server sent and loads the whole project only for a new content',async()=>{
+  const app=studio();
+  await settled();
+  const A={...readerProject(),content_version:'v1',works:{missing:[],refused:[],provided:[]},server:{instance:'i1',stale:false}};
+  app.run(`boot.capabilities={light_status:true};project=${JSON.stringify(A)};lastJobSignature=projectJobSignature(project);overviewPage=false;step=PAGE.research;render();`);
+  const light={...A,works:{missing:[{work:'Müller 1998',tasks:[]}],refused:[],provided:[]},server:{instance:'i1',stale:true},style_notes:'neu',stop_after_episode:true};
+  for(const key of ['research','outline','episodes','script_previews'])delete light[key];
+  app.responses.set('/api/projects/a/status',light);
+  await app.run('pollOnce()');
+  assert.equal(app.run('project.works.missing[0].work'),'Müller 1998');
+  assert.equal(app.run('project.style_notes'),'neu');
+  assert.equal(app.run('project.stop_after_episode'),true);
+  assert.equal(app.run('project.episodes.length'),3,'what only the detail carries stays');
+  assert.equal(app.run('$("server-note").hidden'),false,'the restart note appears while the page is open');
+  // New content: the detail is read once, not again with every later poll.
+  const detail={...A,...light,content_version:'v2',episodes:[...A.episodes,readable('ep_004')]};
+  app.responses.set('/api/projects/a/status',{...light,content_version:'v2'});app.responses.set('/api/projects/a',detail);
+  for(let i=0;i<3;i++)await app.run('pollOnce()');
+  assert.equal(app.run('project.episodes.length'),4);
+  assert.equal(app.requests.filter(r=>r.path==='/api/projects/a').length,1);
+});
+
+test('a feedback belongs to its episode: the next one has its own field, and coming back finds it again',async()=>{
+  const app=studio();
+  await settled();
+  const page=browserPage(app), A=readerProject();
+  app.responses.set('/api/projects/a',A);app.responses.set('/api/projects/a/start',{});
+  app.run(`project=${JSON.stringify(A)};overviewPage=false;step=PAGE.scripts;render();`);
+  page.field('script-feedback').value='Zu ep_001: kürzer.';
+  await tap(app,{readerEpisode:'ep_002'});
+  assert.equal(page.field('script-feedback').value,'','the field of ep_002 is its own');
+  page.field('script-feedback').value='Zu ep_002: mehr Szene.';
+  await tap(app,{readerEpisode:'ep_001'});
+  assert.equal(page.field('script-feedback').value,'Zu ep_001: kürzer.');
+  await tap(app,{action:'revise'});
+  assert.deepEqual(posts(app,'/api/projects/a/start').map(r=>[r.episode,r.message]),[['ep_001','Zu ep_001: kürzer.']]);
+  // Sent, it is no draft any more; the other episode's still is.
+  app.run(`step=PAGE.scripts;scriptEpisodeId='ep_001';readingSnapshot=null;render();`);
+  assert.equal(page.field('script-feedback').value,'');
+  await tap(app,{readerEpisode:'ep_002'});
+  assert.equal(page.field('script-feedback').value,'Zu ep_002: mehr Szene.');
+  // Sent while the editor reads on: what went out does not come back with the episode.
+  const release=app.hold('/api/projects/a/start'), pending=tap(app,{action:'revise'});
+  await settled();
+  await tap(app,{readerEpisode:'ep_003'});
+  release();await pending;
+  app.run(`step=PAGE.scripts;scriptEpisodeId='ep_002';readingSnapshot=null;render();`);
+  assert.equal(page.field('script-feedback').value,'');
+  // The listening check of the recording page: note and tick stay with their episode too.
+  app.run(`project.episodes.forEach(e=>{e.audio=['x.mp3'];e.audio_current=true;});step=PAGE.audio;episodeIndex=0;render();`);
+  page.field('listening-note').value='Pause fehlt';page.field('listening-done').checked=true;
+  app.run('episodeIndex=1;render();');
+  assert.equal(page.field('listening-note').value,'');assert.equal(page.field('listening-done').checked,false);
+  app.run('episodeIndex=0;render();');
+  assert.equal(page.field('listening-note').value,'Pause fehlt');assert.equal(page.field('listening-done').checked,true);
+});
+
+test('deciding one blocked question keeps the reasons typed for the others',async()=>{
+  const app=studio();
+  await settled();
+  const page=browserPage(app);
+  const row=id=>({id,question:id,status:'blocked',outcome:'evidence_block',web_attempts:1,reason:'Fehlt.',activity:'x',steps:9,read_sections:3,acceptance:['k'],reopened:0});
+  const ledger=rows=>({closed:0,total:rows.length,accepted:0,phase:'blocked',questions:rows});
+  const A=rows=>({id:'a',config:{topic:'A'},config_hash:'c',chat:[],episodes:[],research:null,works:{missing:[],provided:[]},
+    job:{id:'j1',status:'blocked',action:'research',started_at:new Date().toISOString(),run:{run_id:'run_x',kind:'research',stages:{}},
+      progress:{phase:'research',research_questions:ledger(rows),search_rounds:1,search_round_limit:24,source_limit:150,model_calls:10,model_call_limit:100}}});
+  app.run(`project=${JSON.stringify(A([row('q1'),row('q2')]))};overviewPage=false;step=PAGE.research;render();`);
+  // The decision fields stand in the research panel, which the page draws for itself.
+  const panel=app.elements.get('research-progress');
+  assert.ok(panel.innerHTML.includes('id="gap-reason-q2"'));
+  const inPanel=id=>({id,tagName:'INPUT',type:'',value:'',defaultValue:'',dataset:{},focus(){},closest(){return null;}});
+  const draw=()=>{for(const id of ['gap-reason-q1','gap-reason-q2','retry-hint-q2'])app.elements.set(id,inPanel(id));};
+  const content=app.run('$("content")'), own=content.querySelectorAll;
+  content.querySelectorAll=selector=>selector.startsWith('[id^=')?['gap-reason-q1','gap-reason-q2','retry-hint-q2'].map(id=>app.elements.get(id)):own(selector);
+  draw();
+  app.elements.get('gap-reason-q1').value='Eins';app.elements.get('gap-reason-q2').value='Zwei, lang getippt';app.elements.get('retry-hint-q2').value='Bei Müller suchen';
+  let markup=content.innerHTML;const setter=Object.getOwnPropertyDescriptor(content,'innerHTML').set;
+  Object.defineProperty(content,'innerHTML',{configurable:true,get:()=>markup,set:html=>{markup=html;setter(html);draw();}});
+  app.responses.set('/api/projects/a/approve',{});app.responses.set('/api/projects/a',A([{...row('q1'),status:'accepted'},row('q2')]));
+  await tap(app,{action:'accept-gap',runId:'run_x',taskId:'q1'});
+  assert.deepEqual(posts(app,'/api/projects/a/approve').map(r=>[r.kind,r.task_id,r.reason]),[['gap','q1','Eins']]);
+  assert.equal(app.elements.get('gap-reason-q2').value,'Zwei, lang getippt');
+  assert.equal(app.elements.get('retry-hint-q2').value,'Bei Müller suchen');
+  assert.equal(app.elements.get('gap-reason-q1').value,'','the sent reason is gone');
+});
+
+test('style notes are saved over the state they were typed on, so a change from another window is refused',async()=>{
+  const app=studio();
+  await settled();
+  const page=browserPage(app), A={...readerProject(),style_notes:'Alt',style_notes_hash:'n1'};
+  app.responses.set('/api/projects/a',A);app.responses.set('/api/projects/a/style_notes',{});
+  app.run(`project=${JSON.stringify(A)};overviewPage=false;step=PAGE.audio;render();`);
+  page.field('style-notes').value='Meine Fassung';
+  // Another window saves; the poll draws the page anew over the typed text.
+  app.run(`project.style_notes='Aus dem anderen Fenster';project.style_notes_hash='n2';render();`);
+  assert.equal(page.field('style-notes').value,'Meine Fassung');
+  const action=/data-action="([^"]+)"[^>]*>Notizen speichern/.exec(page.html())||/data-action="(save-style[^"]*)"/.exec(page.html());
+  await tap(app,{action:action[1]});
+  const sent=app.requests.filter(r=>r.options?.method==='POST').map(r=>JSON.parse(r.options.body)).at(-1);
+  assert.equal(JSON.stringify(sent).includes('"n1"'),true,JSON.stringify(sent));
+  assert.equal(JSON.stringify(sent).includes('"n2"'),false);
+});
+
+test('choosing another recording saves no place for it before its length is known',async()=>{
+  const app=studio();
+  await settled();
+  const listeners={}, player=app.run('$("episode-player")');
+  Object.assign(player,{currentTime:900,duration:1500,ended:false,addEventListener:(name,handler)=>{(listeners[name]??=[]).push(handler);}});
+  const fire=name=>(listeners[name]||[]).forEach(handler=>handler());
+  const A={...readerProject(),reader_state:{positions:{'x/ep_002.mp3':900},heard:{},read:{},rate:1}};
+  A.episodes.forEach(e=>{e.audio=[`x/${e.script.episode_id}.mp3`];e.audio_current=true;e.audio_seconds=1500;});
+  app.responses.set('/api/projects/a/reader_state',{reader_state:A.reader_state});
+  app.run(`wirePlayer();project=${JSON.stringify(A)};overviewPage=false;step=PAGE.audio;render();`);
+  await tap(app,{playEpisode:'ep_001'});
+  // The player still reports the recording before, or its own zero: neither is a place in the new one.
+  fire('timeupdate');fire('pause');player.currentTime=0;fire('timeupdate');
+  await tap(app,{playEpisode:'ep_002'});
+  player.currentTime=0;fire('pause');fire('timeupdate');
+  assert.deepEqual(posts(app,'/api/projects/a/reader_state'),[]);
+  fire('loadedmetadata');
+  assert.equal(player.currentTime,900,'it goes on where it stopped');
+  player.currentTime=930;fire('timeupdate');
+  await settled();
+  assert.deepEqual(posts(app,'/api/projects/a/reader_state'),[{recording:'x/ep_002.mp3',position:930}]);
+});
+
+test('the player goes on with its own podcast while another project is open',async()=>{
+  const app=studio();
+  await settled();
+  const voiced=id=>{const p={...readerProject(),id};p.episodes=structuredClone(p.episodes);p.episodes.forEach(e=>{e.audio=[`${id}/${e.script.episode_id}.mp3`];e.audio_current=true;});return p;};
+  app.run(`project=${JSON.stringify(voiced('a'))};overviewPage=false;step=PAGE.audio;render();`);
+  await tap(app,{playEpisode:'ep_001'});
+  app.run(`project=${JSON.stringify(voiced('b'))};render();`);
+  await app.run('stepPlaylist(1)');
+  assert.ok(app.run('$("episode-player").src').includes('/a/')&&app.run('$("episode-player").src').endsWith('ep_002.mp3'),app.run('$("episode-player").src'));
+  app.run('project=null;overviewPage=true;');
+  await app.run('stepPlaylist(1)');
+  assert.ok(app.run('$("episode-player").src').endsWith('ep_003.mp3'));
+});
+
+test('a redraw during a job keeps the keyboard on its button, and the job is announced only when its state changes',()=>{
+  const app=studio();
+  const button=label=>({tagName:'BUTTON',id:'',dataset:{action:label},textContent:label,focused:0,focus(){this.focused++;app.context.document.activeElement=this;}});
+  let buttons=[button('stop'),button('open')];
+  const box={contains:el=>buttons.includes(el),querySelectorAll:selector=>selector==='BUTTON'?buttons:[],set innerHTML(html){buttons=[button('stop'),button('open')];app.context.document.activeElement=null;},get innerHTML(){return '';}};
+  app.context.document.activeElement=buttons[1];
+  app.context.box=box;
+  app.run('replaceKeeping(box,"<p>neu</p>")');
+  assert.equal(app.context.document.activeElement,buttons[1],'the same button of the new drawing has the focus');
+  assert.equal(buttons[1].focused,1);
+  // The strip itself is no live region; one hidden line says the state.
+  const html=fs.readFileSync('src/podcast_automate/web/index.html','utf8');
+  assert.ok(!/<div id="job-bar"[^>]*aria-live/.test(html));
+  assert.ok(/<p id="job-say" class="sr-only" role="status" aria-live="polite">/.test(html));
+  const p=workflowProject(app);p.job.progress={phase:'script',model_calls:10,model_call_limit:100};
+  app.run(`project=${JSON.stringify(p)};overviewPage=false;step=PAGE.production;renderJob();`);
+  const said=app.elements.get('job-say').textContent;
+  assert.ok(said.length>0);
+  app.run('project.job.progress.model_calls=11;renderJob();');
+  assert.equal(app.elements.get('job-say').textContent,said,'a new count says nothing');
+  app.run(`project.job.status='interrupted';renderJob();`);
+  assert.notEqual(app.elements.get('job-say').textContent,said);
+});
+
+test('a copy the browser refuses is not called copied',async()=>{
+  const app=studio();
+  await settled();
+  let selected=0, answer=false;
+  app.context.document.execCommand=()=>answer;
+  Object.assign(app.run('$("kit-long-ep_001")'),{value:'Text',select(){selected++;}});
+  // http over the WLAN: no clipboard at all.
+  await tap(app,{action:'copy-text',source:'kit-long-ep_001'});
+  assert.equal(app.elements.get('notice').textContent,'Der Browser lässt das Kopieren hier nicht zu. Der Text ist markiert: bitte selbst kopieren.');
+  assert.equal(selected,1);
+  answer=true;
+  await tap(app,{action:'copy-text',source:'kit-long-ep_001'});
+  assert.equal(app.elements.get('notice').textContent,app.run('tp("act.copied")'));
+});
+
+test('the money limit of a provider switch stays with the choice it belongs to across a redraw',()=>{
+  const app=studio(), box={querySelectorAll(){return [];},innerHTML:''};
+  app.context.box=box;
+  app.run(`$('text-switch-choice').value='openrouter';$('text-switch-cost').hidden=true;$('text-switch-model').hidden=true;replaceKeeping(box,'<p>neu</p>');`);
+  assert.equal(app.elements.get('text-switch-cost').hidden,false,'the field the switch asks for is in sight');
+  assert.equal(app.elements.get('text-switch-model').hidden,false);
+  app.run(`$('text-switch-choice').value='auto_subscriptions';replaceKeeping(box,'<p>neu</p>');`);
+  assert.equal(app.elements.get('text-switch-cost').hidden,true);
+});
+
+test('the button that raises limits names every limit it raises, and a money limit covers the expected rest',()=>{
+  const app=studio(), en=studio({language:'en'});
+  assert.equal(app.run('raisedLimits({sources:60,searchRounds:3,modelCalls:820})'),'Angehoben wird auf 60 Quellen, 3 Suchrunden und 820 Modellaufrufe.');
+  assert.equal(app.run('raisedLimits({sources:0,searchRounds:1,modelCalls:0})'),'Angehoben wird auf 1 Suchrunde.');
+  assert.equal(en.run('raisedLimits({sources:60,searchRounds:3,modelCalls:820})'),'This raises the limits to 60 sources, 3 search rounds, and 820 model calls.');
+  const cost=rest=>{const app=studio();app.run(`project={id:'p',job:{id:'j',status:'blocked',action:'script',stop:{code:'cost_limit_reached'},run:{run_id:'r',kind:'script',stages:{}},progress:{cost_limit_usd:20,cost_spent_usd:20,budget_projection:{cost:{expected_remaining_usd:${rest}}}}}};`);
+    return /id="stop-cost"[^>]* value="(\d+)"/.exec(app.run('renderStopCard(project.job,stopInfo(project.job))'))[1];};
+  assert.equal(cost(47.2),'68','one approval is enough for what is expected');
+  assert.equal(cost(1),'30','never below half again the limit');
+});
+
+test('opening the settings again changes nothing typed there, and a Studio that was ended polls no more',async()=>{
+  const app=studio();
+  await settled();
+  app.responses.set('/api/settings',{settings:{limit:1}});
+  app.run(`renderSettings=()=>'';settingsPage=true;overviewPage=false;settingsDraft={typed:true};settingsDirty=true;`);
+  await tap(app,{action:'open-settings',section:'key-panel-openrouter'});
+  assert.equal(app.run('settingsDraft.typed'),true);
+  assert.equal(app.requests.filter(r=>r.path==='/api/settings').length,0);
+  app.run('settingsPage=false;settingsDirty=false;overviewPage=true;boot.capabilities={project_overview:true};');
+  app.responses.set('/api/quit',{});app.responses.set('/api/projects',{projects:[],trash:[]});
+  await tap(app,{action:'quit'});
+  const before=app.requests.length;
+  await app.run('lastPollAt.overview=0;poll()');
+  assert.equal(app.requests.length,before,'no question to a server that was ended');
+  assert.ok(!app.elements.get('notice').className?.includes('error'));
+});
+
+test('marking as read marks the text that was read, not one published while it was open',async()=>{
+  const app=studio();
+  await settled();
+  const A=readerProject();
+  app.responses.set('/api/projects/a/reader_state',{reader_state:{read:{ep_001:'h-ep_001'}}});
+  app.run(`project=${JSON.stringify(A)};overviewPage=false;step=PAGE.scripts;render();project.episodes=structuredClone(project.episodes);project.episodes[0].hash='h-newer';`);
+  await tap(app,{action:'mark-read',episode:'ep_001'});
+  assert.deepEqual(posts(app,'/api/projects/a/reader_state'),[{episode:'ep_001',read:'h-ep_001'}]);
+});
+
+test('a suggested reply is sent without the message typed in the composer',async()=>{
+  const app=studio();
+  await settled();
+  const p=workflowProject(app);p.job.status='completed';
+  app.responses.set('/api/projects/test',p);app.responses.set('/api/projects/test/start',{});
+  app.run(`boot.capabilities={conversational_setup:true};project=${JSON.stringify(p)};overviewPage=false;step=PAGE.brief;render();$('chat-message').value='Mein halber Satz';`);
+  await tap(app,{setupReply:'Ja, so.'});
+  assert.deepEqual(posts(app,'/api/projects/test/start').map(r=>r.message),['Ja, so.']);
+  assert.equal(app.elements.get('chat-message').value,'Mein halber Satz');
+});
+
+test('a spoken form that no longer fits its sentence is shown as such, and can be kept or removed',async()=>{
+  const app=studio();
+  await settled();
+  const page=browserPage(app), stale={ep_001_s1:{spoken:'Der alte Klang.',text:'Der alte Satz.'},ep_001_s9:{spoken:'Ohne Satz.',text:null}};
+  const A=readerProject();A.episodes[0].spoken_stale=stale;
+  app.responses.set('/api/projects/a',A);app.responses.set('/api/projects/a/spoken_override',{});
+  app.run(`project=${JSON.stringify(A)};overviewPage=false;step=PAGE.scripts;render();`);
+  let html=page.html();
+  assert.ok(html.includes('passt nicht mehr zum Text, bitte prüfen')&&html.includes('Früherer Text: „Der alte Satz.“'),'the earlier sentence is named');
+  assert.equal(page.field('spoken-ep_001_s1').value,'Der alte Klang.');
+  assert.ok(html.includes('1 Sprechform ohne Abschnitt')&&html.includes('data-action="spoken-remove" data-episode="ep_001" data-segment="ep_001_s9"'));
+  await tap(app,{action:'spoken-override',episode:'ep_001',segment:'ep_001_s1'});
+  await tap(app,{action:'spoken-remove',episode:'ep_001',segment:'ep_001_s9'});
+  assert.deepEqual(posts(app,'/api/projects/a/spoken_override').map(r=>[r.segment_id,r.spoken]),[['ep_001_s1','Der alte Klang.'],['ep_001_s9','']]);
+  // The approval says that it covers none of them.
+  app.run(`step=PAGE.audio;episodeIndex=0;render();`);
+  assert.ok(page.html().includes('2 Sprechformen passen nicht mehr zum Text und werden nicht gesprochen.'));
+  // An older server names none.
+  app.run(`delete project.episodes[0].spoken_stale;render();step=PAGE.scripts;readingSnapshot=null;render();`);
+  html=page.html();
+  assert.ok(!html.includes('passt nicht mehr')&&!html.includes('ohne Abschnitt'));
+});
+
+test('a recording names what it asked of the speech service, and an older one says nothing',()=>{
+  const app=studio(), rows=[{episode_id:'ep_001',title:'Eins',audio:['a.mp3'],audio_current:true,audio_seconds:1500,speech_usage:{requests:42,refused:2,characters:31250,seconds:2280,credits:null},takes_credits:null},
+    {episode_id:'ep_002',title:'Zwei',audio:['b.mp3'],audio_current:true,audio_seconds:600,speech_usage:{requests:0,refused:0,characters:0,seconds:0,credits:null},takes_credits:18200},
+    {episode_id:'ep_003',title:'Drei',audio:['c.mp3'],audio_current:true,audio_seconds:600,speech_usage:null,takes_credits:null}];
+  app.context.rows=rows;
+  assert.equal(app.run('speechSpent(rows[0])'),'42 Anfragen an die Sprachausgabe, 31.250 Zeichen · davon 2 verworfen');
+  assert.ok(app.run('speechSpent(rows[1])').startsWith('nichts neu gesprochen')&&app.run('speechSpent(rows[1])').includes('18.200 Credits'));
+  assert.equal(app.run('speechSpent(rows[2])'),'');
+  assert.equal(app.run(`recordingCount({episodes:rows})`),'3 fertige Folgen zum Anhören · zusammen 45 Min. Sprachausgabe zusammen: 42 Anfragen, 31.250 Zeichen.');
+  assert.equal(app.run(`recordingCount({episodes:rows.slice(2)})`),'1 fertige Folge zum Anhören · zusammen 10 Min.','one stop, one episode');
+});
+
+test('assembling again for the music asks for the montage alone, and one outdated recording is called one',async()=>{
+  const app=studio();
+  await settled();
+  const A=raceProject('a');
+  A.episodes.forEach((e,i)=>{e.audio=[`x/${i}.mp3`];e.audio_stale=['music'];});
+  app.responses.set('/api/projects/a',A);app.responses.set('/api/projects/a/start',{queued:true});
+  app.run(`boot.google_key_available=true;boot.capabilities={parallel_audio:true};project=${JSON.stringify(A)};overviewPage=false;step=PAGE.audio;render();$('audio-music-all').checked=true;`);
+  assert.ok(app.elements.get('audio-music-card')?.innerHTML.includes('ein seitdem neu gesetzter Ausdruck gilt hier nicht')||app.elements.get('content').innerHTML.includes('ein seitdem neu gesetzter Ausdruck gilt hier nicht'));
+  await tap(app,{action:'audio-music'});
+  assert.deepEqual(posts(app,'/api/projects/a/start').map(r=>[r.episode,r.montage_only]),[['ep_001',true],['ep_002',true],['ep_003',true]]);
+  app.run(`project.episodes=project.episodes.slice(0,1);render();`);
+  const html=app.elements.get('content').innerHTML;
+  assert.ok(html.includes('Die Aufnahme stammt von einem früheren Stand')&&html.includes('Sie bleibt abspielbar;'),'the singular');
+});
+
+test('a queue held by a run that cannot go on is let go past exactly that run, and shows the whole wish',async()=>{
+  const app=studio();
+  await settled();
+  const wish='Der Anfang ist zu lang. '.repeat(12)+'Und der letzte Satz <fehlt>.';
+  const A={...readerProject(),revision_queue:[{episode:'ep_002',key:'k1',action:'revise',position:1,message:wish}],revisions_held:true,revisions_held_by:{job_id:'j0',run_id:'r0',code:'inputs_changed'},
+    job:{id:'j0',action:'script',status:'blocked',stop:{code:'inputs_changed'},run:{run_id:'r0',kind:'script',stages:{}}}};
+  app.responses.set('/api/projects/a/revision_queue',{revision_queue:A.revision_queue,revisions_held:false});app.responses.set('/api/projects/a',{...A,revisions_held:false,revisions_held_by:null});
+  app.run(`boot.capabilities={revision_queue_release:true};project=${JSON.stringify(A)};overviewPage=false;step=PAGE.scripts;`);
+  let html=app.run('renderRevisionQueue()');
+  assert.ok(html.includes('kann nicht fortgesetzt werden')&&html.includes('data-action="release-revisions" data-job-id="j0"'));
+  assert.ok(html.includes('Und der letzte Satz &lt;fehlt&gt;.'),'the feedback is there to the end');
+  await tap(app,{action:'release-revisions',jobId:'j0'});
+  assert.deepEqual(posts(app,'/api/projects/a/revision_queue'),[{release:true,job_id:'j0'}]);
+  assert.ok(!app.run('renderRevisionQueue()').includes('release-revisions'));
+  // A server that cannot do it offers no button.
+  app.run(`boot.capabilities={};project=${JSON.stringify(A)};`);
+  html=app.run('renderRevisionQueue()');
+  assert.ok(!html.includes('release-revisions')&&html.includes('Wartet: Ein angehaltener Lauf'));
+});
+
+test('an empty workspace says what a first podcast needs and checks it without a project',async()=>{
+  const app=studio();
+  await settled();
+  app.run(`boot.capabilities={workspace_check:true};overviewPage=true;render();`);
+  let html=app.elements.get('content').innerHTML;
+  assert.ok(html.includes('Was du für den ersten Podcast brauchst')&&html.includes('FFmpeg')&&html.includes('Qwen'));
+  app.responses.set('/api/check',{checks:{ready:false,checks:[{name:'ffmpeg',ok:false,detail:'Nicht gefunden <hier>.'}]}});
+  await tap(app,{action:'workspace-check'});
+  assert.deepEqual(posts(app,'/api/check'),[{}]);
+  html=app.elements.get('content').innerHTML;
+  assert.ok(html.includes('id="workspace-checks"')&&html.includes('Nicht gefunden &lt;hier&gt;.'));
+  // An older server cannot check without a project; with a project the panel is not in the way.
+  app.run('boot.capabilities={};render();');
+  assert.ok(!app.elements.get('content').innerHTML.includes('data-action="workspace-check"')&&app.elements.get('content').innerHTML.includes('Was du für den ersten Podcast brauchst'));
+  app.run(`boot.projects=[{id:'a'}];render();`);
+  assert.ok(!app.elements.get('content').innerHTML.includes('Was du für den ersten Podcast brauchst'));
+});
+
+test('the stops of a missing writer, an unspoken passage and an outdated run say what helps',()=>{
+  const app=studio(), run=`run:{run_id:'r',kind:'script',stages:{}}`;
+  const info=(code,language)=>(language==='en'?studio({language}):app).run(`stopInfo({status:'blocked',action:'script',message:'Abschnitt 3: abgelehnt.',stop:{code:'${code}'},${run}})`);
+  assert.deepEqual([info('subscription_required').kind,[...info('subscription_required').actions]],['fix',['check','open_settings']]);
+  assert.ok(info('subscription_required').text.includes('claude auth login')&&info('subscription_required').text.includes('Anthropic-Key'));
+  assert.deepEqual([info('speech_refused').kind,[...info('speech_refused').actions]],['fix',['open_scripts']]);
+  assert.ok(info('speech_refused').text.startsWith('Abschnitt 3: abgelehnt.'));
+  for(const code of ['google_speech_request','elevenlabs_speech_request'])assert.ok(info(code).text.includes('liegt es am genannten Abschnitt'),code);
+  // An older run would replace a newer version: no resume, and no whole new run either.
+  assert.deepEqual([info('newer_script_published').kind,[...info('newer_script_published').actions]],['dead',['open_scripts']]);
+  assert.equal(app.run(`canResume({status:'blocked',action:'script',stop:{code:'newer_script_published'},${run}})`),false);
+  assert.equal(info('newer_script_published','en').title,'A newer run has published this episode');
+});
+
+test('no text says that a stored key lives only in memory, except after a restart that lost it',()=>{
+  // Since D-167 the keys lie in the system's credential store; where a key comes from is said once, above the panels.
+  const claims={de:/nur im (Arbeits)?[Ss]peicher|nur im Speicher/,en:/only in (the server's |the old server's )?memory/};
+  for(const language of ['de','en']){
+    const texts=Object.entries(locales[language]).filter(([,value])=>claims[language].test(typeof value==='string'?value:Object.values(value).join(' '))).map(([key])=>key);
+    assert.deepEqual(texts.filter(key=>!/keys?_lost|^key\.storage\.memory$/.test(key)),[],language);
+  }
+});
+
+test('the current place keeps a dark marker on yellow, the strip wraps on a phone and the column heads do not break',()=>{
+  const css=fs.readFileSync('src/podcast_automate/web/style.css','utf8').replace(/\r\n/g,'\n');
+  for(const state of ['running','decision','blocked','paused'])
+    assert.ok(!new RegExp(`\\.step\\.${state} \\.step-number`).test(css),`${state} colours the console's marker only`);
+  const phone=css.slice(css.indexOf('@media(max-width:720px)')<0?css.indexOf('@media (max-width:720px)'):css.indexOf('@media(max-width:720px)'));
+  assert.ok(/\.job-bar\{flex-wrap:wrap/.test(phone)&&/\.job-text\{[^}]*white-space:normal/.test(phone));
+  assert.ok(/\.lifeline-key\{white-space:nowrap\}/.test(css));
+  const app=studio(), props={};
+  app.context.document.body={classList:{toggle(){}},style:{setProperty:(name,value)=>{props[name]=value;}}};
+  Object.assign(app.run('$("topbar")'),{offsetHeight:72,hidden:false});
+  app.run('syncStrip()');
+  assert.equal(props['--strip'],'72px','what sticks below the strip follows its height');
 });

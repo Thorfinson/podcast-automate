@@ -11,8 +11,9 @@ import fnmatch
 import subprocess
 import sys
 
-# Files no test reads (checked 2026-11-10): the tests name docs/ and AGENTS.md only in comments, while examples/ is read
-# by test_third_host and the launchers by test_platforms, so those count as code, like every workflow.
+# Files no test reads (checked 2026-12-23): the tests name docs/ and AGENTS.md only in comments, while examples/ is read
+# by test_third_host and the launchers by test_platforms, so those count as code, like every workflow. AGENTS.md's test
+# map is checked in the lint job, which always runs (scripts/test_map.py --check).
 NO_TEST_PATTERNS = (
     "docs/*",
     "site/*",
@@ -23,6 +24,8 @@ NO_TEST_PATTERNS = (
     ".github/CODEOWNERS",
     ".github/dependabot.yml",
 )
+# The one eval the suite replays (test_evals).
+READ_BY_TESTS = ("evals/research_evidence/*",)
 # Top-level files the package build reads (pyproject.toml: readme, license-files); every test leg installs the package,
 # so a change to them is a change a test can fail on (2026-11-14 review).
 BUILD_INPUTS = frozenset({"README.md", "LICENSE"})
@@ -30,8 +33,8 @@ BUILD_INPUTS = frozenset({"README.md", "LICENSE"})
 
 def reads_no_test(path: str) -> bool:
     """True for a file no test reads: a Markdown file at the top level other than the package's readme, or a path
-    under NO_TEST_PATTERNS."""
-    if path in BUILD_INPUTS:
+    under NO_TEST_PATTERNS that is not in READ_BY_TESTS."""
+    if path in BUILD_INPUTS or any(fnmatch.fnmatchcase(path, pattern) for pattern in READ_BY_TESTS):
         return False
     if "/" not in path and path.endswith(".md"):
         return True

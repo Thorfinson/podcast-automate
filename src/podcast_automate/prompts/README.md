@@ -20,7 +20,7 @@ Changing a file changes the composed prompt. The story material and orientation 
 keyed by a hash of their prompt, so an in-flight run will redo the affected call after an edit; the
 script review's saved verdicts are bound to its version tags instead
 ([Saved verdicts](../../../docs/SCRIPTS.md#saved-verdicts)). Bump the `prompt_version` tag at the
-call site (for example `story_review_repair.v3-source-refs`) whenever the meaning changes, so
+call site (for example `story_review_repair.v4-limits`) whenever the meaning changes, so
 receipts show which wording produced a result.
 
 The story agent's own instructions are no prompt file: `TASK.md` of its session is composed from

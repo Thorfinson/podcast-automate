@@ -28,6 +28,7 @@ from .provider_pool import AdapterPool, text_generation_settings, text_key as po
 from .research import reserve_call, run_research, latest_research_run, settle_call
 from .run_budget import run_text_generation
 from .runner import manifest_path, run_observer
+from .script_artifacts import late_input
 from .scripting import approve_outline, next_episode, outline_hash, run_script, run_series_review
 from .teaching_research import gaps_in
 from .elevenlabs_speech import ElevenLabsSpeech
@@ -148,6 +149,32 @@ def text_key(root, request, run_id):
     return pool_key(current, request.get("api_key"), request.get("anthropic_key"))
 
 
+def connection_checks(runtime, audio, keys):
+    """The connection check of a project (action ``check``) or of a workspace without one (Studio.workspace_check):
+    the doctor's, and the key the audio route needs. ``keys`` holds the Studio's keys and ``ui_language`` as a job
+    request does."""
+    checks = inspect(runtime, include_tts=not audio.remote, anthropic_key=keys.get("anthropic_key"),
+                     perplexity_key=keys.get("perplexity_key"), openrouter_key=keys.get("api_key"))
+    if audio.remote:
+        google, eleven = audio.provider == "google_gemini_tts", audio.provider == "elevenlabs_tts"
+        engine = (GoogleSpeech(keys.get("google_key")) if google
+                  else ElevenLabsSpeech(keys.get("elevenlabs_key")) if eleven
+                  else GeminiSpeech(keys.get("api_key")))
+        try:
+            engine.require_key()
+            available = True
+        except AppError:
+            available = False
+        name = "Google-Key" if google else "ElevenLabs-Key" if eleven else "Gemini-TTS-Key"
+        # In the interface language the check was started in (D-152); until 2026-11-14 always German.
+        detail = ("server.check.key_present" if available else "server.check.google_missing" if google
+                  else "server.check.elevenlabs_missing" if eleven else "server.check.openrouter_missing")
+        checks["checks"].append({"name": name, "ok": available, "detail": str(studio_text.text(
+            interface_language(keys.get("ui_language")), detail))})
+        checks["ready"] = checks["ready"] and available
+    return checks
+
+
 def perform(root, request, sample_progress=None):
     action = request["action"]
     config = load_project(root)
@@ -160,27 +187,7 @@ def perform(root, request, sample_progress=None):
     web_search = studio_settings.web_search(root)
     search = {"web_search": web_search} if web_search != "model" else {}
     if action == "check":
-        audio = selected_audio(root, config)
-        checks = inspect(config.runtime, include_tts=not audio.remote, anthropic_key=request.get("anthropic_key"),
-                         perplexity_key=request.get("perplexity_key"), openrouter_key=request.get("api_key"))
-        if audio.remote:
-            google, eleven = audio.provider == "google_gemini_tts", audio.provider == "elevenlabs_tts"
-            engine = (GoogleSpeech(request.get("google_key")) if google
-                      else ElevenLabsSpeech(request.get("elevenlabs_key")) if eleven
-                      else GeminiSpeech(request.get("api_key")))
-            try:
-                engine.require_key()
-                available = True
-            except AppError:
-                available = False
-            name = "Google-Key" if google else "ElevenLabs-Key" if eleven else "Gemini-TTS-Key"
-            # In the interface language the check was started in (D-152); until 2026-11-14 always German.
-            detail = ("server.check.key_present" if available else "server.check.google_missing" if google
-                      else "server.check.elevenlabs_missing" if eleven else "server.check.openrouter_missing")
-            checks["checks"].append({"name": name, "ok": available, "detail": str(studio_text.text(
-                interface_language(request.get("ui_language")), detail))})
-            checks["ready"] = checks["ready"] and available
-        return {"checks": checks}
+        return {"checks": connection_checks(config.runtime, selected_audio(root, config), request)}
     if action == "audio_sample":
         return {"sample": generate_sample(root, request["voice"], request["language"], request.get("api_key"))}
     if action == "audio_samples":
@@ -299,7 +306,7 @@ def perform(root, request, sample_progress=None):
             expected_audio_hash=request.get("audio_hash"), api_key=request.get("api_key"),
             parallel_remote=request.get("parallel_remote", False), expected_expression_hash=request.get("expression_hash"),
             speech_key=request.get("google_key"), elevenlabs_key=request.get("elevenlabs_key"),
-            expected_music_hash=request.get("music_hash"))
+            expected_music_hash=request.get("music_hash"), keep_recorded_tags=request.get("montage_only") is True)
     elif action == "resume":
         run_id = request["run_id"]
         path = manifest_path(root, run_id)
@@ -327,7 +334,7 @@ def perform(root, request, sample_progress=None):
                     # An episode run of "episodes" that stopped: its resume goes on with the remaining episodes as the
                     # stopped job would have (Studio.series_outline names the outline), at the length it was given.
                     express_published(root, run, request.get("api_key"))
-                    minutes = (read_json(path.parent / "inputs.json", {}) or {}).get("episode_minutes")
+                    minutes = late_input(path.parent, "episode_minutes")
                     return write_in_order(root, request["series"], {**request, "minutes": minutes}, search, kwargs,
                                           chain=True, run=run)
         elif manifest["kind"] == "research":

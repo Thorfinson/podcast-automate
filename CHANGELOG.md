@@ -9,12 +9,29 @@ Why a rule exists is in [DECISIONS](docs/DECISIONS.md).
 
 ### Added
 
+- 2026-12-23 · A recording shows how many speech requests, characters and ElevenLabs credits it used (D-250).
+- 2026-12-23 · `pla doctor` checks whether scripts can be written here (`story_writer`); `pla quota [<project>]` uses that project's path to Codex (D-256).
+- 2026-12-23 · A Claude subscription login through `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) is accepted.
+- 2026-12-23 · Studio: the connection check also works before the first project.
+- 2026-12-23 · Studio: a revision queue held by a stopped run can go on without that run (D-258).
+- 2026-12-23 · Studio: the empty start page says what a first podcast needs and checks what is already there.
+- 2026-12-23 · Studio: spoken forms that no longer fit after a revision are marked and can be kept or removed.
+- 2026-12-23 · A short user guide, [docs/USER_GUIDE.md](docs/USER_GUIDE.md), from installation to the first trial episode, costs included.
 - 2026-11-15 · `pla init <project> --language en-US` creates an English project; without `--language` it stays German (`de-DE`). An English trial without `--topic` gets "How does a rainbow form?".
 - 2026-11-15 · The Studio keeps the computer awake while a stopped run waits for its automatic resume (a quota reset, the 10, 30 and 90-minute pauses, a code update, the login check), so a reset at night is no longer lost to sleep; `PLA_KEEP_AWAKE=0` switches it off (D-239).
 - 2026-11-10 · **Nach dieser Folge anhalten** ("Stop after this episode") beside "Stop" while all remaining episodes are being written: the episode in progress is finished, published and read for its tags, then the job ends instead of starting the next one; **Doch weiterschreiben** takes it back, and "All remaining" goes on later (D-207).
 
 ### Changed
 
+- 2026-12-23 · Projects created with `pla init` choose the subscription automatically, for research too (D-256).
+- 2026-12-23 · On your own Anthropic key, a story session starts only with at least 16 USD left of the money limit, and no call gets more than the limit has left (D-251, D-252).
+- 2026-12-23 · Research: the dossier names the parts of a finding that its sources do not cover, and the script gets them, for finished research too (D-266).
+- 2026-12-23 · Research: answers that build on a reopened sub-question are checked again only if its answer changed (D-267); parallel questions wait less after a web search.
+- 2026-12-23 · Studio: the button that raises a limit names every limit it raises (D-284); the key texts no longer say that a stored key lives only in memory.
+- 2026-12-23 · For contributors: a release refuses a tag that is not on `main`, lints first and builds with pinned tools; the test map in AGENTS.md is checked in CI, and the offline evidence eval runs with the tests (D-285 to D-287).
+- 2026-12-23 · Scripts: a later critique knows the earlier ones, the loop ends after two rounds in a row without improvement, and the best-rated draft is kept (D-272).
+- 2026-12-23 · Scripts: the script review checks that parts of a finding its sources do not cover are not told as their result (D-271).
+- 2026-12-23 · Scripts: new runs no longer copy the source index, up to 112 MB each (D-273); the Jev gap probe reuses the answers of earlier runs of the same research (D-277).
 - 2026-11-15 · A recording binds its script run's own research run, not the project's newest research, so published episodes stay recordable after new focus questions or a new research run (the user's decision of 2026-11-14, D-230).
 - 2026-11-15 · Once a restart is requested („Neu starten, sobald nichts läuft“) the Studio starts no new job: your starts are refused, and queued recordings and revisions, automatic resumes and pre-approvals wait for the new server; taking the restart back restores them (the user's decision of 2026-11-14, D-238).
 - 2026-11-15 · The story agent's command scripts (`check.py`, `critique.py`, `search.py`, `read.py`) and their context live in `story/<ep>.commands/` beside the agent's folder, and the run checks the draft with its own context and the scripts' checksums, so the session can no longer run code of its own (D-222).
@@ -28,6 +45,44 @@ Why a rule exists is in [DECISIONS](docs/DECISIONS.md).
 
 ### Fixed
 
+- 2026-12-23 · Audio: after a revision, a spoken form that was set for the old sentence is no longer spoken in place of the new one; the card shows it for checking (D-246).
+- 2026-12-23 · Audio: an approval on the episode's card always speaks the expression shown there; "assemble again with music" keeps the recorded one (D-247).
+- 2026-12-23 · Audio: a passage the speech service returns without audio is asked for once more, then named with the service's reason; cut transfers are retried (D-248).
+- 2026-12-23 · Audio: passages full of numbers no longer fail the speed check, and new ElevenLabs takes are checked turn by turn (D-249).
+- 2026-12-23 · Audio: square brackets of a script ("[sic]", "[…]") reach ElevenLabs as round ones or an ellipsis instead of as a stage direction.
+- 2026-12-23 · Money limit: a stopped story session counts at about 23.5 USD instead of a few cents, and a Claude call that ended without naming its cost is no longer free (D-251, D-253).
+- 2026-12-23 · Your own Claude Code notes are no longer loaded into the model calls, and the story agent no longer writes into them (D-254).
+- 2026-12-23 · Claude Code installed with npm is found on Windows again.
+- 2026-12-23 · The automatic choice waits for the right reset, with extra usage on and with two spent Codex windows (D-255); a prompt too large for Claude stops with that reason instead of as a quota pause.
+- 2026-12-23 · `pla` no longer crashes when output with special characters is redirected into a file on Windows, and `pla approve` names the approvals it saved when a later one fails.
+- 2026-12-23 · A busy quota store no longer stops a run, and a killed Perplexity search is refunded on resume.
+- 2026-12-23 · Studio: the first overview after a start is much faster (16 s to 2.4 s in a workspace with 64 recorded episodes).
+- 2026-12-23 · Studio: saving a limit no longer invalidates waiting audio approvals (D-257).
+- 2026-12-23 · Studio: one broken project, or a queued recording whose episode was archived, no longer stops the queues of the others; a run whose worker died keeps its stop card (D-259).
+- 2026-12-23 · Studio: a double click no longer orders and pays the same revision twice (D-261), and a worker that fails to start no longer loses the approval or the feedback.
+- 2026-12-23 · Studio: quitting no longer starts queued recordings, and a slow download no longer blocks its project (D-262).
+- 2026-12-23 · Studio: a second Studio on the same port is refused with the other one's folder instead of silently showing its projects (D-263).
+- 2026-12-23 · Studio: a new workspace follows the browser's language, also after `pla init` (D-264).
+- 2026-12-23 · Research: a run no longer stops with open sub-questions it could simply continue, a pause during a recovery search no longer uses that search up, and a run paused while planning survives an update of the planning prompts.
+- 2026-12-23 · Research: "refused sources" names only the questions whose searches met the address, and a provided work also reaches a question it is named for later (D-268).
+- 2026-12-23 · Research: an accepted gap is no longer searched once more first, and quotes cut out of a negated word or a number are refused (D-269).
+- 2026-12-23 · Sources: web pages keep their umlauts, short lines, paragraph ends, table columns and raised numbers, and pages inside a form or beside teaser cards are read whole (new imports, D-278).
+- 2026-12-23 · Sources: companion kits, show notes and new runs that start from earlier sources name PDFs by their real title, author and year instead of the file's metadata, for existing podcasts when they are made again (D-279).
+- 2026-12-23 · Sources: an overloaded or vanished server and a page without readable text lead to the free copies (D-280); addresses with umlauts or spaces are fetched.
+- 2026-12-23 · Works: works uploaded at the same time are all kept, text files in UTF-16 or Windows-1252 are accepted, and a new version no longer copies removed attachments (D-281).
+- 2026-12-23 · Security: downloads refuse more kinds of non-public addresses, limit the time before the body and unpack compressed bodies within the size limit.
+- 2026-12-23 · Studio: "Approve all read episodes" and the single approval cover only what the card showed (D-282).
+- 2026-12-23 · Studio: an open project page follows a long job, and typed feedback, notes and reasons stay with their episode or question; keyboard focus stays too (D-283).
+- 2026-12-23 · Studio: the player keeps each recording's position and goes on with its own podcast; "Copy" works over Wi-Fi or says that it did not.
+- 2026-12-23 · Studio: on a phone the job strip shows its state and the feedback card has full width; several wrong German singulars are corrected.
+- 2026-12-23 · Docs: writing scripts needs Claude Code on a Claude subscription or your own Anthropic API key; an OpenRouter key alone is not enough. The example project's trial step now gives a one-episode trial.
+- 2026-12-23 · Security: the story agent's file tools reach only its own session folder (D-270).
+- 2026-12-23 · Scripts: revisions work again after a changed voice, style, length or number of hosts, and no longer pay for gaps already settled (D-274).
+- 2026-12-23 · Scripts: an older stopped run can no longer replace a newer published version (D-275).
+- 2026-12-23 · Scripts: a run stops before its first paid call when Claude Code or its login is missing (D-276).
+- 2026-12-23 · Scripts: a series review is no longer refused for the case of a quote's first letter, and names the quote that failed; a cut-off line of the Jev scan no longer blocks a resume.
+- 2026-12-23 · Scripts: the story agent can search the earlier episodes, and works where only `python3` is installed.
+- 2026-12-23 · Audio: episodes written before a third host joined can still be recorded, with their two voices (D-288).
 - 2026-11-15 · Research: OpenRouter runs no longer stop at their first blocked question with "OpenRouter needs a key", and a call refused for a missing key no longer counts against the call limit.
 - 2026-11-15 · Research: after a parser update, runs with planned questions and completed runs keep their sources instead of stopping for good or being recalculated (D-213).
 - 2026-11-15 · Research: a reworked or revalidated answer is no longer failed for points its earlier review passed in unchanged material, and the reader keeps seeing the review's objections after new sources unlock answering (D-212).

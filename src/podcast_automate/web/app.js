@@ -135,7 +135,8 @@ const keyStatusKey = (kind, data=boot) => { const source=data.key_sources?.[kind
 // Money: a run billed to a key (Claude on the Anthropic key, OpenRouter) has a limit in USD (D-146).
 const usd = value => `${fmt.number(value,{minimumFractionDigits:2,maximumFractionDigits:2})} USD`;
 const billedProvider = provider => (boot?.text_catalog?.billed_providers||["openrouter","claude_api"]).includes(provider);
-// The keys a restarted server lost (it keeps them in memory only), as the notice names them; empty when none.
+// The keys a restarted server no longer has (one it could not put into a credential store), as the notice names them;
+// empty when none.
 const lostKeys = fresh => [boot.key_available&&!fresh.key_available?"openrouter":"",
   boot.google_key_available&&fresh.google_key_available===false?"google":"",
   boot.elevenlabs_key_available&&fresh.elevenlabs_key_available===false?"elevenlabs":"",
@@ -187,6 +188,8 @@ async function loadElevenVoices(force=false, keepForm=true) {
   if(keepForm&&settingsPage&&settingsDraft&&$("settings-section-text"))settingsDraft=settingsFromForm();
   render();
 }
+// Whether an episode speaks the project's third host; one written before the brief had it does not (D-288).
+const speaksThird = episode => {const segments=(project?.episodes||[]).find(e=>e.script?.episode_id===episode)?.script?.segments;return Boolean(project?.config?.third_host)&&(!segments||segments.some(s=>s.speaker_id==="host_c"));};
 const mediaUrl = path => "/media/"+encodeURIComponent(project.id)+"/"+path.split("/").map(encodeURIComponent).join("/");
 const running = () => submitting || project?.job?.status === "running" || (project?.audio_jobs||[]).some(j=>j.status==="running");
 const disabled = () => running() ? "disabled" : "";
@@ -197,7 +200,7 @@ function audioBlockReason(episode=project?.episodes?.[episodeIndex]?.script?.epi
   if(isRemote(provider)&&!keyAvailable(keyOf(provider)))return tp(`audio.block.key.${keyOf(provider)}`);
   // ElevenLabs has no voice to fall back on for a third host (third_voice_required, D-179).
   const third=project?.config?.third_host;
-  if(third&&!thirdVoiceOf(currentAudio()))return tp("audio.block.third_voice",{name:third.name});
+  if(speaksThird(episode)&&!thirdVoiceOf(currentAudio()))return tp("audio.block.third_voice",{name:third.name});
   if(!boot.capabilities?.parallel_audio||!isRemote(provider))
     return running()?tp("audio.block.running"):"";
   const active=(project.audio_jobs||[]).filter(j=>j.status==="running");
@@ -274,6 +277,9 @@ let projectLoads=0;
 // Each reply an action applies counts here; a poll that started before it is older than that reply and is dropped.
 let actionCount=0;
 class LeftProject extends Error {}
+// A second start while the first is on its way (2026-12-22 review: a double click on "Überarbeiten" wrote the episode
+// twice, a paid run each).
+class StillStarting extends Error {}
 const actionScope=()=>({id:project?.id||null,load:projectLoads,epoch:navigationEpoch});
 const onProject=s=>!!s?.id&&project?.id===s.id&&projectLoads===s.load;
 function ensureOn(s) { if(!onProject(s))throw new LeftProject(); }
@@ -290,13 +296,15 @@ async function reloadProject(s, {signature=false}={}) {
 }
 async function attempt(action) {
   try { notice(""); await action(); }
-  catch(error) { if(!(error instanceof LeftProject))notice(errorText(error),"error"); }
+  catch(error) { if(!(error instanceof LeftProject))notice(errorText(error),error instanceof StillStarting?"warn":"error"); }
 }
 // An explanation folded under „Wie das funktioniert“ (D-185): the page shows the state and the control, the how on
 // request.
 const howItWorks = html => html?`<details class="hint-toggle"><summary>${t("how_it_works")}</summary><p class="hint">${html}</p></details>`:"";
 function textInput(id,label,value,type="text") { return `<div class="field"><label for="${id}">${label}</label><input id="${id}" type="${type}" value="${escape(value)}"></div>`; }
-function area(id,label,value,rows=3) { return `<div class="field"><label for="${id}">${label}</label><textarea id="${id}" rows="${rows}">${escape(value)}</textarea></div>`; }
+// base: the hash of the saved state the field shows, for saving over exactly that one.
+function area(id,label,value,rows=3,base=null) { return `<div class="field"><label for="${id}">${label}</label><textarea id="${id}" rows="${rows}"${base===null?"":` data-base="${escape(base)}"`}>${escape(value)}</textarea></div>`; }
+const baseOf=(id,current)=>$(id)?.dataset?.base??current;
 // A revision's own length (scripting.revision_minutes, 10 to 60): empty keeps the length the episode was written for,
 // which the placeholder shows.
 function revisionMinutesField(published) {
@@ -333,6 +341,15 @@ const stopAfterControl=j=>{
     ?`<span class="hint">${t("job.stop_after.set")}</span><button class="quiet small" data-action="stop_after" data-enabled="false"${expectedJob(j)}>${t("job.stop_after.cancel")}</button>`
     :`<button class="secondary small" data-action="stop_after" data-enabled="true"${expectedJob(j)}>${t("job.stop_after.button")}</button>`;
 };
+// Why the queue waits and the way on: a stopped run goes first, and one that cannot be resumed would hold the queue for
+// good (review 2026-12-22), so the editor may let the queue go on past exactly that run.
+function heldRevisions() {
+  if(!project.revisions_held)return `<p class="hint">${t("revision_queue.hint")}</p>`;
+  const by=project.revisions_held_by, job=by?.job_id?[project.job,project.main_job,...(project.parked_jobs||[])].find(j=>j?.id===by.job_id):null;
+  if(!by?.job_id||!boot.capabilities?.revision_queue_release)return `<p class="hint">${t("revision_queue.held")}</p>`;
+  const info=job?stopInfo(job):null, dead=!!info&&(info.kind==="dead"||!canResume(job,info));
+  return `<div class="${dead?"note":"queue-held"}"><p${dead?"":' class="hint"'}>${t(dead?"revision_queue.held_dead":"revision_queue.held")}</p><button class="${dead?"":"secondary "}small" data-action="release-revisions" data-job-id="${escape(by.job_id)}" data-confirm="${t("revision_queue.release_confirm")}">${t("revision_queue.release")}</button></div>`;
+}
 const plannedTitle=id=>(project?.outline?.plan?.episodes||[]).find(e=>e.episode_id===id)?.title||id;
 function renderRevisionQueue() {
   const rows=project?.revision_queue||[];
@@ -340,8 +357,11 @@ function renderRevisionQueue() {
   const title=id=>(project.episodes||[]).find(e=>e.script.episode_id===id)?.script.title||id;
   const what=row=>row.action==="episodes"?t("revision_queue.series"):
     t("revision_queue.episode",{number:episodeNumber(row.episode)||row.position,title:quoted(title(row.episode))});
-  const item=row=>`<li><strong>${what(row)}</strong>${row.minutes?` · ${t(row.action==="episodes"?"revision_queue.series_minutes":"revision_queue.minutes",{minutes:fmt.number(Number(row.minutes))})}`:""}${row.error?` · ${t("queue.row.refused",{error:queueError(row)})}`:""} <button class="quiet small" data-action="unqueue-revision" data-key="${escape(row.key??row.episode)}" data-episode="${escape(row.episode??"")}">${t("common.remove")}</button></li>`;
-  return `<h3>${t("revision_queue.title",{count:rows.length})}</h3><ol>${rows.map(item).join("")}</ol><p class="hint">${t(project.revisions_held?"revision_queue.held":"revision_queue.hint")}</p>`;
+  // The feedback that waits, its start in sight and the whole of it on request: a row taken out loses it otherwise.
+  const wish=row=>{const text=String(row.message||"").trim();
+    return !text?"":text.length<=160?`<p class="hint">${escape(text)}</p>`:`<details class="queue-wish" data-wish="${escape(row.key??row.episode)}"><summary>${escape(shortText(text,120))}</summary><p class="hint wish-text">${escape(text)}</p></details>`;};
+  const item=row=>`<li><strong>${what(row)}</strong>${row.minutes?` · ${t(row.action==="episodes"?"revision_queue.series_minutes":"revision_queue.minutes",{minutes:fmt.number(Number(row.minutes))})}`:""}${row.error?` · ${t("queue.row.refused",{error:queueError(row)})}`:""} <button class="quiet small" data-action="unqueue-revision" data-key="${escape(row.key??row.episode)}" data-episode="${escape(row.episode??"")}">${t("common.remove")}</button>${wish(row)}</li>`;
+  return `<h3>${t("revision_queue.title",{count:rows.length})}</h3><ol>${rows.map(item).join("")}</ol>${heldRevisions()}`;
 }
 // The page head (D-185): the project as eyebrow, the place as title, then the place's pages as tabs, each with its
 // state. A running page shows only its dot; the job itself stands in the strip at the top.
@@ -539,7 +559,7 @@ function placeTarget(place) {
 }
 function renderNavigation() {
   if(overviewPage||settingsPage){
-    $("steps").hidden=false;$("steps").setAttribute?.("aria-label",tp("sidebar.projects"));$("steps").innerHTML=sidebarProjects();
+    $("steps").hidden=false;$("steps").setAttribute?.("aria-label",tp("sidebar.projects"));redraw($("steps"),sidebarProjects());
     $("project-title").textContent=settingsPage?tp("settings.title"):tp("overview.title");
     const waiting=overviewPage?overviewData.projects.filter(p=>attentionOf(p)).length:0;
     document.title=settingsPage?`${tp("settings.title")} · Podcast Studio`:waiting?`(${waiting}) Podcast Studio`:"Podcast Studio";return;
@@ -551,8 +571,8 @@ function renderNavigation() {
   const title=project?.config?.topic || tp("project.new_title");
   const places=PLACES.map(([key],place)=>{const tone=placeState(states,place);
     return `<button class="step place ${tone}" data-step="${placeTarget(place)}" data-place="${key}"${place===current?' aria-current="page"':""}><span class="step-number" aria-hidden="true">${glyph(tone)??place+1}</span><span class="step-label">${t(`nav.place.${key}`)}</span></button>`;}).join("");
-  $("steps").innerHTML=`<button class="step back-link" data-action="overview"><span class="step-number" aria-hidden="true">←</span><span class="step-label">${t("nav.all_projects")}</span></button>
-    <p class="sidebar-label sidebar-project" title="${escape(title)}">${escape(shortText(title,80))}${versionText(project)?` · ${escape(versionText(project))}`:""}</p>${places}`+settingsLink();
+  redraw($("steps"),`<button class="step back-link" data-action="overview"><span class="step-number" aria-hidden="true">←</span><span class="step-label">${t("nav.all_projects")}</span></button>
+    <p class="sidebar-label sidebar-project" title="${escape(title)}">${escape(shortText(title,80))}${versionText(project)?` · ${escape(versionText(project))}`:""}</p>${places}`+settingsLink());
   $("project-title").textContent = title;
   document.title=project?`${statusGlyph(project.job)}${title} · Podcast Studio`:"Podcast Studio";
 }
@@ -797,6 +817,24 @@ function chatMessage(m) {
   return m.role==="user"?`<div class="chat-message user"><strong>${t("chat.you")}</strong><p>${escape(m.message)}</p></div>`
     :`<div class="chat-message"><strong>${t("chat.editor")}</strong><div class="chat-text">${renderMarkdown(m.message)}</div></div>`;
 }
+// What a first podcast needs, said while the workspace has no project yet, with the connection check that otherwise
+// waits inside a project (review 2026-12-22: the start page of a fresh installation named nothing of it, and local Qwen
+// stood preselected unsaid). A server before the check without a project shows the list alone.
+let workspaceChecks=null, workspaceChecking=false;
+function needsPanel() {
+  if(project||boot?.projects?.length||overviewData.projects.length)return "";
+  // Busy, not disabled: a disabled button loses the keyboard's place, and checkWorkspace runs one check at a time.
+  const check=boot?.capabilities?.workspace_check?`<button type="button" data-action="workspace-check"${workspaceChecking?' aria-busy="true"':""}>${t(workspaceChecking?"needs.checking":"needs.check")}</button>`:"";
+  return `<section class="panel needs" id="needs"><h2>${t("needs.title")}</h2><ul class="plain-list">${["writer","ffmpeg","speech"].map(key=>`<li>${t(`needs.${key}`)}</li>`).join("")}</ul>
+    <div class="actions">${check}<button type="button" class="secondary" data-action="open-settings" data-section="settings-section-audio">${t("needs.choose_speech")}</button><button type="button" class="secondary" data-action="open-settings" data-section="key-panel-openrouter">${t("needs.keys")}</button></div>
+    ${workspaceChecks?`<div id="workspace-checks" role="status">${renderChecks(workspaceChecks)}</div>`:""}</section>`;
+}
+async function checkWorkspace() {
+  if(workspaceChecking)return;
+  workspaceChecking=true;render();
+  try{workspaceChecks=(await api("/api/check",{})).checks||null;}
+  finally{workspaceChecking=false;if(!project&&!settingsPage)render();}
+}
 // The connection check answers where it was started, beside its button (before 2026-10-07 in the engine room).
 // A finished voice sample plays from the brief page that asked for it (before 2026-10-07, from the engine room).
 function samplePanel() {
@@ -845,7 +883,7 @@ function renderBrief() {
   const main=settled
     ?`${setupSummary()}<details class="panel chat-archive" id="chat-archive"${open?" open":""}><summary>${t("chat.archive",{count:chat.length})}</summary>${conversation}</details>`
     :`<section class="panel chat-panel">${conversation}</section>`;
-  const rail=settled?`${actions}${library}`:`${setupSummary()}${proposalChangesBrief()?pausedHint(["config"]):""}${library}${actions}`;
+  const rail=!project?`${needsPanel()}${library}`:settled?`${actions}${library}`:`${setupSummary()}${proposalChangesBrief()?pausedHint(["config"]):""}${library}${actions}`;
   return heading(1)+
     `${!compatible?`<p class="note">${t("brief.restart_needed")}</p>`:""}
     <div id="stop-card"></div>
@@ -1361,7 +1399,7 @@ async function uploadWork(button, s=actionScope()) {
   const refusedIndex=button.dataset.refusedIndex, index=button.dataset.workIndex;
   const refused=refusedIndex!==undefined?project.works.refused[Number(refusedIndex)]:null;
   const row=refused||index==="new"?null:project.works.missing[Number(index)];
-  const file=$(refused?`work-file-refused-${refusedIndex}`:`work-file-${index}`)?.files?.[0];
+  const field=$(refused?`work-file-refused-${refusedIndex}`:`work-file-${index}`), file=field?.files?.[0];
   // A refused address is cited by the title its search gave, else by the address itself.
   const citation=refused?String(refused.title||refused.source).slice(0,400):row?row.work:($("work-citation-new")?.value||"").trim();
   if(!file)throw new Error(tp("works.choose_file"));
@@ -1379,6 +1417,8 @@ async function uploadWork(button, s=actionScope()) {
   if(!response.ok){const error=new Error(result.error||tp("works.upload_failed"));error.code=result.code;error.language=result.error?result.message_language:LANG;throw error;}
   // A long upload may end on another project's page: its list belongs to the project it was made for.
   ensureOn(s);
+  field.value="";
+  if(index==="new")dropDrafts(["work-citation-new"]);
   project.works=result.works;actionCount++;render();
   notice(tp(row||refused?"works.uploaded_retry":"works.uploaded_other"),"ok");
 }
@@ -1524,7 +1564,9 @@ function readerEntries() {
   if(readingSnapshot?.projectId===project?.id&&!entries.some(e=>e.script.episode_id===readingSnapshot.entry.script.episode_id))entries.push(readingSnapshot.entry);
   return entries;
 }
-// A read mark holds the script state it was set for: a revised episode reads as unread again.
+// A read mark holds the script state it was set for: a revised episode reads as unread again. It is set for the text on
+// the page, not for a version published while it was read (2026-12-22 review).
+const readEntry=id=>readingSnapshot?.projectId===project?.id&&readingSnapshot.entry.script.episode_id===id?readingSnapshot.entry:readerEntries().find(row=>row.script.episode_id===id);
 const isRead=e=>!e.preview&&!!e.hash&&project?.reader_state?.read?.[e.script.episode_id]===e.hash;
 // The reader bar: previous and next episode around the picker, which names each episode in full; the state shows only
 // where it differs from a published one, and read episodes are marked (D-161).
@@ -1646,42 +1688,61 @@ function applySpokenForms(text, table) {
   const spoken=new Map((table.entries||[]).map(row=>[row.written,row.spoken]));
   return String(text).replace(pattern,match=>spoken.get(match));
 }
-function renderSpokenOverride(episodeId,segment,overrides) {
+function renderSpokenOverride(episodeId,segment,overrides,unfit=null) {
   const current=overrides[segment.segment_id]||"";
   // The field starts from what the table already produces, so saving it unchanged creates no
   // override and the table keeps working for this segment.
-  return `<details class="spoken-override"><summary>${t("spoken.title")}${current?` · ${t("spoken.set")}`:""}</summary>
-    <p class="hint">${t("spoken.hint")}</p>
-    ${area("spoken-"+segment.segment_id,t("spoken.label"),current||applySpokenForms(segment.text,project.spoken_forms),3)}
-    <div class="actions"><button class="secondary small" data-action="spoken-override" data-episode="${escape(episodeId)}" data-segment="${escape(segment.segment_id)}" ${disabled()}>${t("spoken.save")}</button>
-    <button class="secondary small" data-action="audio" data-rerender="true" data-episode="${escape(episodeId)}" ${disabled()}>${t("spoken.rerender")}</button></div></details>`;
+  // A form that no longer fits stays in sight, opened, with the sentence it was made for: saved again it counts for the
+  // new text, removed it is gone.
+  return `<details class="spoken-override${unfit?" unfit":""}"${unfit?" open":""}><summary>${t("spoken.title")}${unfit?` · ${t("spoken.unfit")}`:current?` · ${t("spoken.set")}`:""}</summary>
+    ${unfit?`<p class="note">${t("spoken.unfit_text")}${unfit.text?` ${t("spoken.unfit_was",{text:quoted(shortText(unfit.text,240))})}`:""}</p>`:""}<p class="hint">${t("spoken.hint")}</p>
+    ${area("spoken-"+segment.segment_id,t("spoken.label"),unfit?.spoken||current||applySpokenForms(segment.text,project.spoken_forms),3)}
+    <div class="actions"><button class="secondary small" data-action="spoken-override" data-episode="${escape(episodeId)}" data-segment="${escape(segment.segment_id)}" ${disabled()}>${t(unfit?"spoken.keep":"spoken.save")}</button>
+    ${unfit?`<button class="secondary small" data-action="spoken-remove" data-episode="${escape(episodeId)}" data-segment="${escape(segment.segment_id)}" ${disabled()}>${t("spoken.remove")}</button>`:""}<button class="secondary small" data-action="audio" data-rerender="true" data-episode="${escape(episodeId)}" ${disabled()}>${t("spoken.rerender")}</button></div></details>`;
+}
+// What an approval covers, taken when its card is drawn: the episode with its text, reading and tags, the brief, voices
+// and music. The click sends exactly this, so a state the page has not shown is refused by the server instead of
+// approved (2026-12-22 review: a card open while a revision was published approved the new text unread). A server that
+// names the brief alone (approval_config_hash) no longer refuses for a changed limit.
+const approvalFacts=e=>({episode:e.script.episode_id,expression_hash:e.expression?.hash||"",script_hash:e.hash,readable_hash:e.readable_hash,
+  config_hash:project.config_hash,...(project.approval_config_hash?{approval_config_hash:project.approval_config_hash}:{}),
+  audio_hash:project.audio_hash,music_hash:project.music_hash||""});
+let shownApprovals={};
+// The same facts beside the card's checkbox: a redraw keeps its tick only while they are unchanged (keeping).
+const approvalMark=rows=>` data-approves="${escape(rows.map(row=>[row.episode,row.script_hash,row.readable_hash,row.expression_hash,row.approval_config_hash||row.config_hash,row.audio_hash,row.music_hash].join(":")).join(" "))}"`;
+function showsApproval(card, episodes) {
+  shownApprovals[card]=episodes.map(approvalFacts);
+  return approvalMark(shownApprovals[card]);
 }
 function audioRequest(episodeId, rerender=false) {
   // From the reading page the saved approval stands: script hash and voices are unchanged and
   // only a spoken form differs, so the re-render is not a new editorial decision. The server
   // checks the saved approval by the pipeline's own rule before it starts anything.
-  const e=episodeId?project.episodes.find(row=>row.script.episode_id===episodeId):project.episodes[episodeIndex];
-  return {episode:e.script.episode_id,approve_audio:!rerender&&!!$("audio-approval")?.checked,
-    // An approval covers the tags the reader saw; a re-render keeps the saved approval and is bound to the tags on
-    // the reader's page as well, since it speaks them (2026-10-02).
-    ...(rerender?{rerender:true}:{}),expression_hash:e.expression?.hash||"",script_hash:e.hash,readable_hash:e.readable_hash,
-    config_hash:project.config_hash,audio_hash:project.audio_hash,music_hash:project.music_hash||""};
+  const id=episodeId||project.episodes[episodeIndex].script.episode_id;
+  const shown=(shownApprovals[rerender?"reader":"single"]||[]).find(row=>row.episode===id)||approvalFacts(project.episodes.find(row=>row.script.episode_id===id));
+  // An approval covers the tags the reader saw; a re-render keeps the saved approval and is bound to the tags on
+  // the reader's page as well, since it speaks them (2026-10-02).
+  return {...shown,approve_audio:!rerender&&!!$("audio-approval")?.checked,...(rerender?{rerender:true}:{})};
 }
 async function rerenderEpisode(episodeId, s=actionScope()) {
   await start("audio",audioRequest(episodeId,true),s);
 }
-async function saveSpokenOverride(episodeId, segmentId, s=actionScope()) {
-  const field=$("spoken-"+segmentId), value=field?field.value:"";
-  const segment=project.episodes.find(row=>row.script.episode_id===episodeId)?.script.segments.find(s=>s.segment_id===segmentId);
+async function saveSpokenOverride(episodeId, segmentId, s=actionScope(), remove=false) {
+  const field=$("spoken-"+segmentId), value=field&&!remove?field.value:"", context=drawn||drawContext();
+  const episode=project.episodes.find(row=>row.script.episode_id===episodeId);
+  const segment=episode?.script.segments.find(s=>s.segment_id===segmentId), unfit=episode?.spoken_stale?.[segmentId];
   // What the table already produces is not an override; sending it empty removes a stale one.
   const spoken=segment&&value.trim()===applySpokenForms(segment.text,project.spoken_forms)?"":value;
-  const saved=project.episodes.find(row=>row.script.episode_id===episodeId)?.spoken_overrides?.[segmentId]||"";
-  if(spoken.trim()!==saved.trim()&&!confirmPaused(["audio"]))return;
+  const saved=episode?.spoken_overrides?.[segmentId]||"";
+  // A form that no longer fits counts for nothing: putting it into force again is a change, removing it is none.
+  if((unfit?!!spoken.trim():spoken.trim()!==saved.trim())&&!confirmPaused(["audio"]))return;
   await projectApi(s,"/spoken_override",{episode:episodeId,segment_id:segmentId,spoken});
+  dropDrafts(["spoken-"+segmentId],context);
   await reloadProject(s);readingSnapshot=null;render();
-  notice(tp(spoken?"spoken.saved":"spoken.none"),"ok");
+  notice(tp(spoken?"spoken.saved":remove?"spoken.removed":"spoken.none"),"ok");
 }
 async function saveSpeechSettings(s=actionScope()) {
+  const context=drawn||drawContext();
   const hostA=$("host-name-a").value.trim(), hostB=$("host-name-b").value.trim();
   if(!!hostA!==!!hostB)throw new Error(tp("speech.hosts_both"));
   const names=project.config?.host_names||{};
@@ -1692,16 +1753,19 @@ async function saveSpeechSettings(s=actionScope()) {
   await projectApi(s,"/save",{config:{...project.config,host_names:hostA?{host_a:hostA,host_b:hostB}:null},
     config_hash:project.config_hash,text:project.text,audio_settings:currentAudio(),
     audio_hash:project.audio_hash,spoken_forms:parseSpokenForms($("spoken-forms").value),
-    spoken_forms_hash:project.spoken_forms_hash});
+    spoken_forms_hash:baseOf("spoken-forms",project.spoken_forms_hash)});
+  dropDrafts(["spoken-forms","host-name-a","host-name-b"],context);
   await reloadProject(s);render();
   notice(tp("speech.saved"),"ok");
 }
 function refreshScriptReader() {
-  if(!readingSnapshot||!$("script-reader-controls")){$("content").innerHTML=renderScript();return;}
-  // Only the picker and status change. Keep the text DOM, selection and feedback intact.
-  $("script-reader-controls").innerHTML=renderReaderControls();
+  if(!readingSnapshot||!$("script-reader-controls")){render();return;}
+  // Only the picker, the status and what waits change. Keep the text DOM, selection and feedback intact.
+  redraw($("script-reader-controls"),renderReaderControls());redraw($("reader-revise"),reviseControls());
   syncReaderOffset();
 }
+// The button that sends the feedback and the revisions that wait: both change while the text is being read.
+const reviseControls=()=>`<div class="actions"><button class="secondary" data-action="revise" ${reviseDisabled()}>${t(revisionWouldQueue()?"reader.revise_queue":"reader.revise")}</button></div>${renderRevisionQueue()}`;
 // Reading: a sticky reader bar, chapters as a table of contents, the text in a measured column, notes in the margin.
 function renderScript() {
   const entries=readerEntries();
@@ -1716,13 +1780,19 @@ function renderScript() {
   const e=readingSnapshot.entry,s=e.script;
   if(!e.preview)episodeIndex=Math.max(0,project.episodes.findIndex(row=>row.script.episode_id===s.episode_id));
   const published=e.preview?null:project.episodes.find(row=>row.script.episode_id===s.episode_id);
-  const spoken=published?.audio?.length?(published.spoken_overrides||{}):null;
+  if(published)showsApproval("reader",[published]);
+  // Forms set for a sentence that a revision changed since are shown for checking; they are not spoken (spoken_stale).
+  const unfit=published?.spoken_stale||{};
+  const spoken=published?.audio?.length||Object.keys(unfit).length?(published?.spoken_overrides||{}):null;
   const expression=expressionActive()?published?.expression:null;
   const toc=s.chapters.map((chapter,i)=>({level:1,id:`ch-${chapter.chapter_id}`,html:`${i+1}. ${escape(chapter.title)}`}));
   const speakers=hostLabels(s.episode_id);
   // The episode's title stands in the page head (D-185); the text starts with its first chapter.
   let text="";
-  for(const chapter of s.chapters) text+=`<span class="doc-anchor" id="ch-${escape(chapter.chapter_id)}"></span><h3>${escape(chapter.title)}</h3>`+s.segments.filter(x=>x.chapter_id===chapter.chapter_id).map(x=>`<div class="utterance ${x.speaker_id}"><strong>${escape(speakers[x.speaker_id])}</strong>${expressiveText(x,expression)}${spoken?renderSpokenOverride(s.episode_id,x,spoken):""}</div>`).join("");
+  for(const chapter of s.chapters) text+=`<span class="doc-anchor" id="ch-${escape(chapter.chapter_id)}"></span><h3>${escape(chapter.title)}</h3>`+s.segments.filter(x=>x.chapter_id===chapter.chapter_id).map(x=>`<div class="utterance ${x.speaker_id}"><strong>${escape(speakers[x.speaker_id])}</strong>${expressiveText(x,expression)}${spoken?renderSpokenOverride(s.episode_id,x,spoken,unfit[x.segment_id]):""}</div>`).join("");
+  // A form of a passage the revision took out has no text to stand beside any more: listed at the end, to be removed.
+  const gone=Object.entries(unfit).filter(([id])=>!s.segments.some(x=>x.segment_id===id));
+  if(gone.length)text+=`<section class="spoken-gone"><h3>${t("spoken.gone_title",{count:gone.length})}</h3><p class="hint">${t("spoken.gone_text")}</p><ul class="plain-list">${gone.map(([id,row])=>`<li>${row?.text?`<span class="hint">${escape(shortText(row.text,160))}</span> `:""}<strong>${escape(shortText(row?.spoken||"",160))}</strong> <button class="secondary small" data-action="spoken-remove" data-episode="${escape(s.episode_id)}" data-segment="${escape(id)}" ${disabled()}>${t("common.remove")}</button></li>`).join("")}</ul></section>`;
   // The end of an episode marks it read and leads to the next one.
   const entries2=readerEntries(), next=entries2[entries2.findIndex(row=>row.script.episode_id===s.episode_id)+1];
   const readButton=e.preview?"":`<button type="button" class="secondary small" data-action="mark-read" data-episode="${escape(s.episode_id)}">${t(isRead(e)?"reader.unmark":"reader.mark")}</button>`;
@@ -1730,7 +1800,7 @@ function renderScript() {
   // What the editor decides stands first in the margin, above the facts and the review notes (D-161): before, the
   // approval sat at the foot of a panel that scrolled on its own.
   const feedback=e.preview?`<section class="panel"><p class="hint">${t("reader.preview_feedback")}</p><button class="secondary" data-step="${PAGE.production}">${t("reader.follow_production")}</button></section>`
-    :`<section class="panel"><h2>${t("reader.feedback.title")}</h2><div class="actions">${readButton}</div>${area("script-feedback",t("reader.feedback.label"),"",3)}${revisionMinutesField(published)}<div class="actions"><button class="secondary" data-action="revise" ${reviseDisabled()}>${t(revisionWouldQueue()?"reader.revise_queue":"reader.revise")}</button></div>${renderRevisionQueue()}${howItWorks(t("reader.revise_hint"))}</section>`;
+    :`<section class="panel"><h2>${t("reader.feedback.title")}</h2><div class="actions">${readButton}</div>${area("script-feedback",t("reader.feedback.label"),"",3)}${revisionMinutesField(published)}<div id="reader-revise">${reviseControls()}</div>${howItWorks(t("reader.revise_hint"))}</section>`;
   if(tabOn(PAGE.scripts)==="notes"){
     const notes=renderReviewNotes(e,true);
     return html+`<div id="script-reader-controls" class="reader-bar">${renderReaderControls()}</div><div class="form-page">${notes||`<section class="panel"><p>${t(e.preview?"episode.notes_preview":"episode.notes_none")}</p></section>`}${published?renderExpressionPanel(published):""}</div>`;
@@ -1760,7 +1830,7 @@ function parseSpokenForms(text) {
   return {schema_version:"1.0",entries:String(text).split(NEWLINE).map(line=>line.split("=")).filter(parts=>parts.length>=2)
     .map(parts=>({written:parts[0].trim(),spoken:parts.slice(1).join("=").trim()})).filter(row=>row.written&&row.spoken)};
 }
-// A key field wherever a key is missing, not only on the first page. The key stays in the server's memory.
+// A key field wherever a key is missing, not only on the first page; the hint says where the server keeps it (D-167).
 function inlineKey(id,resume=false,target="",kind="openrouter",note=true) {
   return `<div class="inline-key">${textInput(id,KEY_NAMES[kind],"","password")}<button class="secondary small" data-action="store-key" data-key-field="${id}" data-key-kind="${kind}"${resume?` data-then-resume="1" ${target}`:""}>${t(resume?"key.store_resume":"key.store")}</button>${note?`<p class="hint">${t("key.inline_hint")}</p>`:""}</div>`;
 }
@@ -1803,7 +1873,7 @@ function proposalChangesBrief() {
 function renderStyleNotes() {
   return `<details class="panel style-notes"><summary>${t("notes.title")}</summary>
     <p class="hint">${t("notes.hint")}</p>
-    ${area("style-notes",t("notes.label"),project.style_notes||"",6)}
+    ${area("style-notes",t("notes.label"),project.style_notes||"",6,project.style_notes_hash||"")}
     ${pausedHint(["notes"])}
     <div class="actions"><button class="secondary" data-action="save-notes" ${disabled()}>${t("notes.save")}</button></div></details>`;
 }
@@ -1849,6 +1919,7 @@ async function saveOwnAudio(clear=false, s=actionScope()) {
   }
   const result=await projectApi(s,"/audio_own",{audio});
   ensureOn(s);
+  dropDrafts(["own-audio-model","own-voice-a","own-voice-b","own-voice-c","own-alternate"]);
   project.audio_own=result.audio_own;project.audio_settings=result.audio_settings;ownAudioProvider=null;
   // The episodes' recordings are current or not against the new choice, so the page is fetched again.
   await reloadProject(s);
@@ -1859,7 +1930,7 @@ function renderSpeechSettings(a) {
   const names=project.config?.host_names||{};
   return `<details class="panel speech-settings"><summary>${t("speech.title")}</summary>
     <p class="hint">${t("speech.hint")}</p>
-    ${area("spoken-forms",t("speech.forms_label"),spokenFormsText(project.spoken_forms),5)}
+    ${area("spoken-forms",t("speech.forms_label"),spokenFormsText(project.spoken_forms),5,project.spoken_forms_hash||"")}
     <p class="hint">${t("speech.forms_hint")}</p>
     <div class="row">${textInput("host-name-a",t("speech.host_a"),names.host_a||"")}${textInput("host-name-b",t("speech.host_b"),names.host_b||"")}</div>
     <p class="hint">${t("speech.hosts_hint")}</p>
@@ -1881,8 +1952,8 @@ function audioWouldQueue() {
   return project.audio_capacity?.available===0||(project.job?.status==="running"&&!active.some(j=>j.id===project.job.id));
 }
 function queuedEntry(episode) { return (project.audio_queue||[]).find(row=>row.episode===episode); }
-// A queued recording waits for a place, or for the key, which lives only in the server's memory (2026-10-02: after a
-// restart the queue still said it waited for a place while the scheduler stopped at the missing key).
+// A queued recording waits for a place, or for the key (2026-10-02: after a restart the queue still said it waited for a
+// place while the scheduler stopped at the missing key).
 const queueKey=row=>row.key||keyOf(currentAudio().provider);
 const queueWaitsForKey=row=>!row.error&&(row.waiting==="key"||(row.waiting===undefined&&!keyAvailable(queueKey(row))));
 // A server message as the page shows it: as written in the page's language, otherwise explained by its code and
@@ -1923,14 +1994,6 @@ function renderAudioQueue() {
   const actions=!controls?"":`<div class="actions">${held?`<button class="small" data-action="queue-hold" data-hold="false">${t("queue.release")}</button>`:`<button class="secondary small" data-action="queue-hold" data-hold="true">${t("queue.hold")}</button>`}${rows.length?`<button class="secondary small" data-action="queue-clear">${t("queue.remove_all")}</button>`:""}</div>`;
   return `<section class="panel"><h2>${t("queue.title",{count:rows.length})}</h2>${held?`<p class="note">${t("queue.held_note")}</p>`:""}${rows.length?`<ol>${rows.map(item).join("")}</ol>`:""}${actions}${missing?`<p class="note">${t(`queue.key_missing.${missing}`)}</p>`:""}${size?`<p class="hint">${t("queue.size",{size})} ${t("audio.size_note")}</p>`:""}<p class="hint">${t("queue.hint")}</p></section>`;
 }
-// The queues change without any job changing: the scheduler stores a refusal, another window or device edits them, or
-// rows are taken out through the API. The light status carries them, so the page shows them as they are (2026-11-10:
-// twelve recordings taken out of Geld verstehen's queue stayed on the open page).
-const queuesKey=p=>JSON.stringify([p?.audio_queue||[],!!p?.audio_queue_held,p?.revision_queue||[],!!p?.revisions_held]);
-function refreshQueues() {
-  if(step===PAGE.audio){const box=$("audio-queue");if(box)box.innerHTML=renderAudioQueue();refreshAudioPanel();}
-  else if(step===PAGE.outline||step===PAGE.production)render();
-}
 // Holds or resumes the queue, empties it or moves one episode (D-195); emptying asks first, since it drops the approvals.
 async function changeQueue(action,data,s=actionScope()) {
   const count=(project.audio_queue||[]).length;
@@ -1960,9 +2023,10 @@ function renderMusicRemix() {
   const rows=musicOnlyRecordings();
   if(!rows.length)return "";
   const blocked=audioBlockReason(undefined,true);
+  const mark=showsApproval("music",rows);
   return `<section class="panel"><h2>${t("music_remix.title",{count:rows.length})}</h2><ul>${rows.map(e=>`<li>${escape(e.script.title)}</li>`).join("")}</ul>
     <p>${t("music_remix.lead")}</p>
-    <label class="approval"><input id="audio-music-all" type="checkbox"><span>${t("music_remix.confirm",{count:rows.length})}</span></label>
+    <label class="approval"${mark}><input id="audio-music-all" type="checkbox"><span>${t("music_remix.confirm",{count:rows.length})}</span></label>
     <div class="actions"><button data-action="audio-music" ${blocked?"disabled":""}>${t("music_remix.button",{count:rows.length})}</button></div>
     ${blocked?`<p class="hint">${escape(blocked)}</p>`:""}
     <p class="hint">${t("approve_all.hint")}</p></section>`;
@@ -1975,14 +2039,15 @@ function audioSentence(a,voices,count) {
 function renderApproveAll(remote) {
   const rows=pendingRecordings();
   if(!remote||rows.length<2)return "";
-  // Why the button waits, and the key field when that is the reason (the key lives only in the server's memory).
+  // Why the button waits, and the key field when that is the reason (missing until one is stored).
   const blocked=audioBlockReason(undefined,true);
   const size=speechSize(rows);
+  const mark=showsApproval("all",rows);
   // The approval is the highlighted button and its checkbox is never ticked for the editor; reading first stays beside it.
   return `<section class="panel"><h2>${t("approve_all.title",{count:rows.length})}</h2><ul>${rows.map(e=>`<li>${escape(e.script.title)}${e.expression?` · ${t("audio.tags",{count:Number(e.expression.tags)})}`:""}${speechSize([e])?` · ${escape(speechSize([e]))}`:""}</li>`).join("")}</ul>
     ${size?`<p><strong>${t("approve_all.size_label")}</strong> ${escape(size)}. <span class="hint">${SPEECH_SIZE_NOTE}</span></p>`:""}
     <p>${audioSentence(currentAudio(),currentAudio().voices,rows.length)}</p>
-    <label class="approval"><input id="audio-approve-all" type="checkbox"><span>${t("approve_all.confirm",{count:rows.length})}</span></label>
+    <label class="approval"${mark}><input id="audio-approve-all" type="checkbox"><span>${t("approve_all.confirm",{count:rows.length})}</span></label>
     <div class="actions"><button data-action="audio-all" ${blocked?"disabled":""}>${t("approve_all.button",{count:rows.length})}</button><button class="secondary" data-step="${PAGE.scripts}">${t("approve_all.read_first")}</button></div>
     ${blocked?`<p class="hint">${escape(blocked)}${!keyAvailable(keyOf(currentAudio().provider))?` ${t("approve_all.key_field")}`:""}</p>`:""}
     <p class="hint">${t("approve_all.hint")}</p></section>`;
@@ -1994,22 +2059,23 @@ function renderApprovalCard(e,a,remote) {
   const pace=paceOf(a,project.config.language);
   const pronunciation=renderPronunciation(e);
   const google=isPassage(a.provider), voiced=episodeVoices(a,e.script.episode_id), key=keyOf(a.provider);
+  const mark=showsApproval("single",[e]), unfit=Object.keys(e.spoken_stale||{}).length;
   const voices=google?`${t("approval.voices_google",{explains:voiceName(voiced.host_a),asks:voiceName(voiced.host_b)})}${a.alternate_roles?` · ${t("approval.alternating")}`:""}`:`${escape(voiceName(a.voices.host_a))} & ${escape(voiceName(a.voices.host_b))}`;
   return `<div class="panel-title"><h2>${escape(e.script.title)}</h2><span class="tag">${escape(audioLabel(a))}</span></div>
     <dl>
     <dt>${t("approval.text")}</dt><dd>${e.audio?.length?(e.audio_current?t("approval.text.current"):t("approval.text.outdated",{changes:staleText(e.audio_stale)||tp("approval.text.changes_default")})):t("approval.text.unvoiced")} <button class="quiet small" data-step="4">${t("approval.read_script")}</button></dd>
-    <dt>${t("summary.voices")}</dt><dd>${voices}${project.config.third_host?` · ${t("approval.third_voice",{name:project.config.third_host.name,voice:thirdVoiceOf(a)?voiceName(thirdVoiceOf(a)):tp("approval.third_voice_missing")})}`:""} · ${languageName(project.config.language)} <button class="quiet small" data-action="open-settings">${t("approval.change_voices")}</button></dd>
+    <dt>${t("summary.voices")}</dt><dd>${voices}${speaksThird(e.script.episode_id)?` · ${t("approval.third_voice",{name:project.config.third_host.name,voice:thirdVoiceOf(a)?voiceName(thirdVoiceOf(a)):tp("approval.third_voice_missing")})}`:""} · ${languageName(project.config.language)} <button class="quiet small" data-action="open-settings">${t("approval.change_voices")}</button></dd>
     <dt>${t("settings.audio.provider")}</dt><dd>${escape(audioLabel(a))}${howItWorks(`${t(isEleven(a.provider)?"approval.provider.elevenlabs":google?"approval.provider.google":remote?"approval.provider.openrouter":"approval.provider.qwen")} ${t("approval.provider.tail")}`)}</dd>
     ${remote&&speechSize([e])?`<dt>${t("approval.size")}</dt><dd>${escape(speechSize([e]))} <span class="hint">${SPEECH_SIZE_NOTE}</span></dd>`:""}
     ${remote&&!keyAvailable(key)?`<dt>${t("approval.access")}</dt><dd>${inlineKey("audio-key",false,"",key)}</dd>`:""}
-    <dt>${t("approval.pronunciation")}</dt><dd>${pronunciation||`<span class="hint">${t("approval.pronunciation_none")}</span>`}</dd>
+    <dt>${t("approval.pronunciation")}</dt><dd>${pronunciation||`<span class="hint">${t("approval.pronunciation_none")}</span>`}${unfit?`<p class="note">${t("approval.spoken_unfit",{count:unfit})} <button class="quiet small" data-step="${PAGE.scripts}">${t("approval.see_in_script")}</button></p>`:""}</dd>
     ${remote&&a.expression!==false?`<dt>${t("approval.expression")}</dt><dd>${e.expression?`${t("audio.tags",{count:Number(e.expression.tags)})}${google?` · ${t("approval.backchannels",{count:Number(e.expression.backchannels||0)})}`:""} · ${t("approval.expression_marked")}`:t("approval.expression_none")} <button class="quiet small" data-step="${PAGE.scripts}">${t("approval.see_in_script")}</button></dd>`:""}
     <dt>${t("approval.pauses")}</dt><dd class="hint">${t("approval.pauses_text",{same:Number(pauses.same_speaker_ms),change:Number(pauses.speaker_change_ms),chapter:Number(pauses.chapter_break_ms)})}</dd>
     ${project.music?`<dt>${t("approval.music")}</dt><dd>${project.music.error?`<span class="note">${escape(project.music.error)}</span>`:`${t("approval.music_text",{title:project.music.title,author:project.music.author,license:project.music.license})}`}</dd>`:""}
     ${pace.tempo!==1||(google&&pace.unhurried)?`<dt>${t("approval.tempo")}</dt><dd class="hint">${Math.round(pace.tempo*100)} %${google&&pace.unhurried?` · ${t("approval.unhurried")}`:""} · ${t(project.config.language==="de-DE"?"approval.tempo_for.de":"approval.tempo_for.en")}</dd>`:""}
     </dl>
     <p>${audioSentence(a,voiced,1)}</p>
-    <label class="approval"><input id="audio-approval" type="checkbox" ${blocked?"disabled":""}><span>${t("approval.confirm")}${remote?` ${t("approval.confirm_api")}`:""}</span></label>
+    <label class="approval"${mark}><input id="audio-approval" type="checkbox" ${blocked?"disabled":""}><span>${t("approval.confirm")}${remote?` ${t("approval.confirm_api")}`:""}</span></label>
     ${renderQueueState(e)}
     <div class="actions"><button id="audio-start" data-action="audio" disabled>${t(remote&&audioWouldQueue()?"approval.queue":"approval.start")}</button><button class="secondary" data-step="${PAGE.scripts}">${t("approval.reread")}</button></div>${blocked?`<p class="hint">${escape(blocked)}</p>`:""}`;
 }
@@ -2043,11 +2109,13 @@ function renderPodcastKit() {
     <div class="field"><label for="podcast-kit-long">${t("podcast_kit.long",{characters:fmt.number(Number(k.characters)),limit:fmt.number(Number(k.limit))})}</label><textarea id="podcast-kit-long" rows="10" readonly>${escape(k.description)}</textarea><button class="quiet small" data-action="copy-text" data-source="podcast-kit-long">${t("common.copy")}</button></div>
     ${files}<p class="hint">${t("podcast_kit.files",{count:episodes,folder:asHtml(`<code>${escape(k.folder)}/</code>`)})} ${t("podcast_kit.sources",{count:Number(k.sources_total)})}</p>${buttons}</section>`;
 }
+// The three approval cards on their own, while a playing recording keeps the page as it is (refreshPage).
 function refreshAudioPanel() {
   const panel=$("audio-panel");
   if(!panel||!project?.episodes?.length)return;
-  const a=currentAudio();
-  panel.innerHTML=renderApprovalCard(project.episodes[Math.min(episodeIndex,project.episodes.length-1)],a,isRemote(a.provider));
+  const a=currentAudio(), remote=isRemote(a.provider);
+  redraw(panel,renderApprovalCard(project.episodes[Math.min(episodeIndex,project.episodes.length-1)],a,remote));
+  redraw($("audio-music-card"),renderMusicRemix());redraw($("audio-approve-all-card"),renderApproveAll(remote));
 }
 function renderAudio() {
   let html=heading(6);
@@ -2060,10 +2128,10 @@ function renderAudio() {
   const facts=audioFacts(project);
   const capacity=remote?(boot.capabilities?.parallel_audio?`<p class="hint">${t(project.execution?.audio==="parallel"?"execution.parallel":"execution.sequential")} · ${t("audio.capacity",{active:project.audio_capacity?.active||0,limit:project.audio_capacity?.limit||1})}</p>`:`<p class="note">${t("audio.capacity_restart")}</p>`):"";
   // Older recordings stay playable; the page says once what they differ in instead of nineteen times (D-160).
-  const outdated=facts.outdated?`<p class="note">${t(facts.outdated===facts.voiced?"audio.outdated.all":"audio.outdated.some",{count:facts.outdated})}${facts.reasons.length?` (${t("audio.outdated.changed",{reasons:staleText(facts.reasons)})})`:""}. ${t("audio.outdated.tail")}</p>`:"";
+  const outdated=facts.outdated?`<p class="note">${t(facts.outdated===facts.voiced?"audio.outdated.all":"audio.outdated.some",{count:facts.outdated})}${facts.reasons.length?` (${t("audio.outdated.changed",{reasons:staleText(facts.reasons)})})`:""}. ${t("audio.outdated.tail",{count:facts.outdated})}</p>`:"";
   // The recordings come before the per-episode extras: listening is what the page is visited for most.
   if(tabOn(PAGE.audio)==="kit")return html+`<div class="form-page">${episodePicker()}${renderPublishKit(e)}${renderPodcastKit()}</div>`;
-  html+=`<div class="split"><div class="split-main">${outdated}${episodePicker()}<section class="panel check-card" id="audio-panel">${renderApprovalCard(e,a,remote)}</section><div id="audio-jobs"></div><div id="audio-queue">${renderAudioQueue()}</div>${renderMusicRemix()}${renderApproveAll(remote)}${hasAudio?`<section class="panel recordings" id="recordings"><h2>${t("audio.recordings_title")}</h2>${renderRecordings(recordingsProject())}</section>`:""}${e.audio?.length?renderListeningReview(e):""}</div><aside class="split-rail">${capacity}${renderOwnAudio(a)}${renderSpeechSettings(a)}${renderStyleNotes()}</aside></div>`;
+  html+=`<div class="split"><div class="split-main">${outdated}${episodePicker()}<section class="panel check-card" id="audio-panel">${renderApprovalCard(e,a,remote)}</section><div id="audio-jobs"></div><div id="audio-queue">${renderAudioQueue()}</div><div id="audio-music-card">${renderMusicRemix()}</div><div id="audio-approve-all-card">${renderApproveAll(remote)}</div>${hasAudio?`<section class="panel recordings" id="recordings"><h2>${t("audio.recordings_title")}</h2>${renderRecordings(recordingsProject())}</section>`:""}${e.audio?.length?renderListeningReview(e):""}</div><aside class="split-rail">${capacity}${renderOwnAudio(a)}${renderSpeechSettings(a)}${renderStyleNotes()}</aside></div>`;
   return html;
 }
 // The card's one line, from the same facts the steps and the header use (D-160).
@@ -2088,6 +2156,15 @@ const projectMedia=(p,path)=>"/media/"+encodeURIComponent(p.id)+"/"+path.split("
 // One row per recorded episode and one player for all of them (D-163): before, nineteen full-width players without
 // their length stood on the page, each labelled "Podcast abspielen". Where the editor stopped and what was heard
 // are kept in the project (reader_state).
+// What a recording asked of the speech service (episode_audio speech_usage): every billed request, also those whose
+// audio was thrown away, and the credits its passages cost when they were made. Older recordings name none.
+function speechSpent(e) {
+  const u=e.speech_usage, takes=e.takes_credits, number=value=>fmt.number(Number(value));
+  const parts=!u?[]:!Number(u.requests)?[tp("recordings.speech_none")]:[tp("recordings.speech",{count:Number(u.requests),characters:number(u.characters)}),
+    Number(u.refused)?tp("recordings.speech_refused",{count:Number(u.refused)}):"",u.credits!=null?tp("recordings.credits",{credits:number(u.credits)}):""];
+  if(takes!=null&&(!u||!Number(u.requests)||Number(u.credits)!==Number(takes)))parts.push(tp("recordings.takes",{credits:number(takes)}));
+  return parts.filter(Boolean).join(" · ");
+}
 function podcastCard(p,e,index) {
   const download=path=>boot.capabilities?.podcast_downloads?"/download/"+encodeURIComponent(p.id)+"/file/"+path.split("/").map(encodeURIComponent).join("/"):projectMedia(p,path);
   const number=Number(/^ep_(\d+)$/.exec(e.episode_id)?.[1])||index+1;
@@ -2103,7 +2180,7 @@ function podcastCard(p,e,index) {
     heard?tp("recordings.heard"):position>30?tp("recordings.resume_at",{time:clockText(position)}):""].filter(Boolean).join(" · ");
   return `<li class="track${current?" current":""}" id="podcast-${escape(p.id)}-${escape(e.episode_id)}" data-audio-version="${escape(JSON.stringify(e.audio))}">
     <button type="button" class="track-play" data-play-episode="${escape(e.episode_id)}" aria-label="${t(playing?"recordings.pause_label":"recordings.play_label",{number})}">${playing?"❚❚":"▶"}</button>
-    <div class="track-main"><strong>${t("recordings.title",{number,title:e.title})}</strong><span class="hint" id="recording-status-${escape(p.id)}-${escape(e.episode_id)}">${escape(line)}</span></div>
+    <div class="track-main"><strong>${t("recordings.title",{number,title:e.title})}</strong><span class="hint" id="recording-status-${escape(p.id)}-${escape(e.episode_id)}">${escape(line)}</span>${speechSpent(e)?`<span class="hint">${escape(speechSpent(e))}</span>`:""}</div>
     <span class="track-links">${e.audio.map((path,i)=>`<a href="${download(path)}" download="${escape(e.download_names?.[i]||fallbackName(i))}" aria-label="${e.audio.length>1?t("recordings.mp3_part_label",{number,part:i+1}):t("recordings.mp3_label",{number})}">MP3${e.audio.length>1?` ${i+1}`:""}</a>`).join(" ")}</span></li>`;
 }
 function podcastDownload(p) {
@@ -2122,11 +2199,15 @@ function recordingsProject(p=project) {
   return {id:p.id,topic:p.config?.topic||"Podcast",reader_state:p.reader_state||{},episode_count:Math.max((p.episodes||[]).length,(p.outline?.plan?.episodes||[]).length),
     download_zip:p.download_zip||null,
     episodes:(p.episodes||[]).map(e=>({episode_id:e.script.episode_id,title:e.script.title,audio:e.audio||[],audio_current:e.audio_current,
-      audio_stale:e.audio_stale||[],audio_seconds:e.audio_seconds||null,download_names:e.download_names||[]}))};
+      audio_stale:e.audio_stale||[],audio_seconds:e.audio_seconds||null,download_names:e.download_names||[],
+      speech_usage:e.speech_usage||null,takes_credits:e.takes_credits??null}))};
 }
 function recordingCount(p) {
   const rows=(p.episodes||[]).filter(e=>e.audio?.length), seconds=rows.reduce((sum,e)=>sum+(Number(e.audio_seconds)||0),0);
-  return `${tp("recordings.count",{count:rows.length})}${seconds?` · ${tp("recordings.total",{duration:minutesText(seconds)})}`:""}.`;
+  const spent=rows.map(e=>e.speech_usage).filter(u=>Number(u?.requests)), sum=key=>spent.reduce((total,u)=>total+(Number(u[key])||0),0), credits=sum("credits");
+  const speech=spent.length?` ${tp("recordings.spent",{count:sum("requests"),characters:fmt.number(sum("characters"))})}${credits?`, ${tp("recordings.credits",{credits:fmt.number(credits)})}`:""}.`:"";
+  const count=tp("recordings.count",{count:rows.length})+(seconds?` · ${tp("recordings.total",{duration:minutesText(seconds)})}`:"");
+  return `${count.replace(/\.$/,"")}.${speech}`;  // the duration's „Min.“ already ends with a stop
 }
 function renderRecordings(p) {
   return `<div class="podcast-download" id="project-download-${escape(p.id)}">${podcastDownload(p)}</div><ol class="playlist" id="podcasts-${escape(p.id)}">${(p.episodes||[]).map((e,i)=>e.audio?.length?podcastCard(p,e,i):"").join("")}</ol><p class="hint" id="project-audio-count-${escape(p.id)}">${escape(recordingCount(p))}</p>`;
@@ -2157,7 +2238,18 @@ async function playEpisode(episodeId, part=0) {
   if(index<0||!player)return;
   const same=playlist?.projectId===p.id&&playlist.items[playlist.index]?.episode_id===episodeId&&playlist.part===part&&player.src;
   if(same&&!player.paused){player.pause();return;}
-  if(!same){playlist={projectId:p.id,items,index,part,state:p.reader_state||{}};player.src=items[index].urls[part];}
+  if(!same)loadPart({projectId:p.id,items,index,part,state:p.reader_state||{}});
+  await playLoaded();
+}
+// Another recording in the player. Until its length is known the player still reports the old one's end or its own
+// zero, which is no position heard (2026-12-22 review: choosing an episode reset the place it had stopped at).
+let playerLoading=false;
+function loadPart(next) {
+  playlist=next;playerLoading=true;
+  $("episode-player").src=next.items[next.index].urls[next.part];
+}
+async function playLoaded() {
+  const player=$("episode-player");
   $("sample-player")?.pause?.();$("sample-playback").hidden=true;
   $("episode-playback").hidden=false;document.body?.classList?.add?.("has-player");
   $("episode-playing-label").textContent=playerLabel();syncPlayerOffset();
@@ -2165,12 +2257,21 @@ async function playEpisode(episodeId, part=0) {
   if($("player-rate"))$("player-rate").value=String(player.playbackRate);
   try{await player.play();}catch{throw new Error(tp("player.play_failed"));}
 }
+// The next recording of the podcast that plays, whichever project is open (2026-12-22 review: with another project open
+// the player went on with that one's episode, or stopped); its own project open, a new recording counts too.
 async function stepPlaylist(delta) {
   if(!playlist)return;
   const item=playlist.items[playlist.index];
-  if(delta>0&&playlist.part+1<item.urls.length)return playEpisode(item.episode_id,playlist.part+1);
-  const next=playlist.items[playlist.index+delta];
-  if(next)return playEpisode(next.episode_id,0);
+  let {items,index}=playlist, part=0;
+  if(project?.id===playlist.projectId){
+    const now=playlistItems(recordingsProject()), at=now.findIndex(row=>row.episode_id===item.episode_id);
+    if(at>=0){items=now;index=at;}
+  }
+  if(delta>0&&playlist.part+1<item.urls.length)part=playlist.part+1;
+  else if(items[index+delta])index+=delta;
+  else return;
+  loadPart({...playlist,items,index,part});
+  await playLoaded();
 }
 function closePlayer() {
   $("episode-player")?.pause?.();$("episode-playback").hidden=true;document.body?.classList?.remove?.("has-player");
@@ -2192,15 +2293,16 @@ function wirePlayer() {
   const path=()=>playlist?.items[playlist.index]?.paths[playlist.part];
   const quiet=data=>{if(playlist)saveReaderState(data,playlist.projectId).catch(()=>{});};
   player.addEventListener?.("loadedmetadata",()=>{
+    playerLoading=false;
     const position=Number(playlist?.state?.positions?.[path()])||0;
     saved=position;
     if(position>10&&position<player.duration-30)player.currentTime=position;
   });
   player.addEventListener?.("timeupdate",()=>{
-    if(!path()||Math.abs(player.currentTime-saved)<10)return;
+    if(playerLoading||!path()||Math.abs(player.currentTime-saved)<10)return;
     saved=player.currentTime;quiet({recording:path(),position:Math.floor(saved)});
   });
-  player.addEventListener?.("pause",()=>{if(path()&&!player.ended)quiet({recording:path(),position:Math.floor(player.currentTime)});});
+  player.addEventListener?.("pause",()=>{if(!playerLoading&&path()&&!player.ended)quiet({recording:path(),position:Math.floor(player.currentTime)});});
   player.addEventListener?.("ended",()=>{
     if(path())quiet({recording:path(),heard:true});
     attempt(()=>stepPlaylist(1));
@@ -2251,6 +2353,11 @@ function firstSentence(text, max=150) {
 // plain resume, fresh attempts the server would accept, the decision card's adoption of the advisor's retries (with
 // the limits they need, or the calls the advice needs), and the call or search limit a stop names as its first way
 // on. A key, a money limit, a note, a dispute or a choice per question still opens the page.
+// Every limit one click raises, by name and new value: the button itself said only "Limits anheben" while it also
+// raised the model calls (2026-12-22 review).
+const raisedLimits=({sources,searchRounds,modelCalls})=>tp("decisions.raise_names",{limits:fmt.list([
+  sources?tp("decisions.raised.sources",{count:Number(sources)}):"",searchRounds?tp("decisions.raised.rounds",{count:Number(searchRounds)}):"",
+  modelCalls?tp("decisions.raised.calls",{count:Number(modelCalls)}):""].filter(Boolean))});
 function cardNextAction(p) {
   const j=p?.job, info=stopInfo(j);
   if(p?.unavailable||!j?.run?.run_id||!info||runningOf(p))return null;
@@ -2261,8 +2368,10 @@ function cardNextAction(p) {
     const adviceCalls=unadvised(ledger)&&!adviceAffordable(ledger)?adviceCallLimit(ledger):0;
     // A server whose card rows carry no hints (before D-169) would have the retries go without them: the page decides.
     if(advised.length&&!advised.every(q=>Object.hasOwn(q.advice||{},"hint")))return null;
-    if(limits.raise&&advised.length)return {kind:"raise_adopt",label:tp("decisions.raise_adopt"),runId,retries,
-      sources:limits.sized.sources,searchRounds:limits.sized.search_rounds,...(adviceCalls?{modelCalls:adviceCalls}:{})};
+    if(limits.raise&&advised.length){
+      const raised={sources:limits.sized.sources,searchRounds:limits.sized.search_rounds,...(adviceCalls?{modelCalls:adviceCalls}:{})};
+      return {kind:"raise_adopt",label:tp("decisions.raise_adopt"),note:raisedLimits(raised),runId,retries,...raised};
+    }
     if(advised.length)return {kind:"adopt",label:tp("decisions.adopt"),runId,retries};
     if(adviceCalls)return {kind:"calls",label:tp("decisions.raise_advise",{count:adviceCalls}),runId,modelCalls:adviceCalls};
     return canResume(j,info)?{kind:"resume",label:tp("button.resume"),runId}:null;
@@ -2381,7 +2490,7 @@ function overviewCardInner(p) {
   return `<div class="pipeline-main"><div class="card-head"><h2><button type="button" class="card-title" data-open-project="${id}" title="${escape(p.topic)}">${escape(p.topic)}</button></h2>
     <span class="chip ${tone}" id="pipe-${id}" title="${escape(pipeLabel(states))}">${escape(PIPE_WORDS[tone])}</span></div>
     ${counts||p.trial||versionChip(p)?`<p class="card-meta">${p.trial?`${trialChip()} `:""}${versionChip(p)}${counts?` <span class="card-counts">${counts}</span>`:""}</p>`:""}${episodeStrip(p)}
-    <p class="card-state" id="project-state-${id}">${a?`<strong>${escape(a.text)}</strong>`:escape(overviewStatus(p))}</p>${numbers?`<p class="card-progress" id="project-progress-${id}">${escape(numbers)}</p>`:""}</div>
+    <p class="card-state" id="project-state-${id}">${a?`<strong>${escape(a.text)}</strong>`:escape(overviewStatus(p))}</p>${numbers?`<p class="card-progress" id="project-progress-${id}">${escape(numbers)}</p>`:""}${next?.note?`<p class="hint card-note">${escape(next.note)}</p>`:""}</div>
     <div class="actions">${hasAudio?`<button class="quiet small" data-open-project="${id}" data-open-step="${PAGE.audio}">${t("overview.listen")}</button>`:""}${open}
     <details class="card-menu"><summary aria-label="${t("overview.more_label",{topic:shortText(p.topic,40)})}">⋯</summary><div class="card-menu-list"><span id="overview-download-${id}">${overviewDownload(p)}</span>${boot.capabilities?.project_versions?`<button class="quiet small" data-new-version="${id}" ${p.unavailable?"disabled":""}>${t("version.new")}</button>`:""}<button class="quiet small danger-text" data-delete-project="${id}" ${p.unavailable||busy||!boot.capabilities?.project_overview?"disabled":""}>${t("overview.delete")}</button></div></details></div>`;
 }
@@ -2413,7 +2522,7 @@ function trashMarkup() {
 function renderOverview() {
   return `<header class="page-head"><div class="page-title"><span class="eyebrow">${t("overview.eyebrow")}</span><h1>${escape(tp("overview.heading"))}</h1></div><button data-new-project>＋ ${t("project.new")}</button></header>
     <section class="projects" aria-label="${t("sidebar.projects")}">
-    <div id="overview-projects" class="project-cards">${overviewData.projects.length?sortedProjects().map(overviewCard).join(""):`<p id="overview-empty" class="hint">${t("overview.empty")}</p>`}</div></section><div id="overview-trash">${trashMarkup()}</div>`;
+    <div id="overview-projects" class="project-cards">${overviewData.projects.length?sortedProjects().map(overviewCard).join(""):`<p id="overview-empty" class="hint">${t("overview.empty")}</p>`}</div></section>${needsPanel()}<div id="overview-trash">${trashMarkup()}</div>`;
 }
 async function loadOverview(signal=undefined) {
   if(boot.capabilities?.project_overview)return await api("/api/projects",undefined,false,signal);
@@ -2430,6 +2539,8 @@ async function showOverview() {
 }
 async function showSettings(push=true) {
   if(setupSending)throw new Error(tp("chat.sending_wait"));
+  // Already there: the link in the sidebar read the settings anew and dropped every unsaved edit (2026-12-22 review).
+  if(settingsPage)return;
   const epoch=++navigationEpoch,data=await api("/api/settings");if(epoch!==navigationEpoch)return;
   settingsData=data;settingsDraft=structuredClone(data.settings);settingsPage=true;overviewPage=false;project=null;projectLoads++;settingsDirty=false;
   followWorkflow=false;pendingAttachments=[];drawerOpen=false;
@@ -2719,6 +2830,9 @@ const STOP_RULES={
   research_questions_open:rule("research_questions_open","retry"),
   question_scope_unresolved:rule("question_scope_unresolved","retry",{actions:["fresh_attempts"]}),
   invalid_speech:rule("invalid_speech","retry"),
+  // A passage the speech service returned no audio for, twice: the server's message names it and the service's reason.
+  speech_refused:rule("speech_refused","fix",{actions:["open_scripts"],
+    text:c=>tp("stop.speech_refused.text",{message:googleReason(c,"stop.speech_refused.fallback"),resume:c.resume})}),
   invalid_expression:rule("invalid_expression","retry",{actions:["open_scripts"]}),
   missing_executable:rule("missing_executable","fix",{actions:["check"]}),
   unsupported_codex_launcher:rule("unsupported_codex_launcher","fix",{actions:["check"]}),
@@ -2749,7 +2863,7 @@ const STOP_RULES={
   waiting_for_quota:rule("waiting_for_quota","wait"),
   jev_unavailable:rule("jev_unavailable","retry"),
   openrouter_credits:rule("openrouter_credits","fix"),
-  subscription_required:rule("subscription_required","fix",{actions:["check"]}),
+  subscription_required:rule("subscription_required","fix",{actions:["check","open_settings"]}),
   codex_missing:rule("codex_missing","fix",{actions:["check"]}),
   claude_missing:rule("claude_missing","fix",{actions:["check"]}),
   claude_version:rule("claude_version","fix",{actions:["check"]}),
@@ -2796,6 +2910,7 @@ const STOP_RULES={
   plan_exceeds_allowance:rule("plan_exceeds_allowance","decision",{actions:["approve_calls"]}),
   chat_budget:rule("chat_budget","decision"),
   inputs_changed:rule("inputs_changed","dead",{actions:["restart"]}),
+  newer_script_published:rule("newer_script_published","dead",{actions:["open_scripts"]}),
   script_edited:rule("script_edited","dead",{actions:["restart"]}),
   invalid_plan:rule("invalid_plan","dead",{actions:["new_outline"]}),
   research_required:rule("research_required","dead",{actions:["open_research","new_research"]}),
@@ -3013,7 +3128,9 @@ function stopButton(action,job,info,target) {
     case "approve_cost":{
       // A run without a limit gets one; a run at its limit a higher one, at least half again what it allowed.
       const p=job.progress||{}, limit=Number(p.cost_limit_usd)||0, spent=Number(p.cost_spent_usd)||0;
-      const n=Math.max(1,Math.ceil(limit?Math.max(limit*1.5,spent*1.25):Math.max(10,spent*2)));
+      // Never below what the rest of the run is expected to cost, so one approval is enough.
+      const rest=spent+(Number(p.budget_projection?.cost?.expected_remaining_usd)||0);
+      const n=Math.max(1,Math.ceil(limit?Math.max(limit*1.5,spent*1.25,rest):Math.max(10,spent*2,rest)));
       return `<div class="actions"><label class="sr-only" for="stop-cost">${t("switch.cost_label")}</label><input id="stop-cost" type="number" inputmode="decimal" min="${Math.ceil(Math.max(limit,1))}" step="1" value="${n}">
         <button data-action="approve-cost" data-run-id="${runId}" data-then-resume="1" ${running()?"disabled":""}>${t(limit?"stop_button.cost_raise":"stop_button.cost_set")}</button></div>
         <p class="hint">${spent?`${limit?t("stop_button.spent_limit",{spent:usd(spent),limit:usd(limit)}):t("stop_button.spent",{spent:usd(spent)})}. `:""}${t("stop_button.cost_hint")}</p>`;
@@ -3389,11 +3506,11 @@ function renderResearchDecisions(j, r, active, reopenable, resumable, searchLimi
       :low?t("decisions.raise.low",{...values,used:rounds,limit:roundLimit})
       :t("decisions.raise.advice",{...values,count:raiseAdvised.length});
     // The advice itself needs room too, where the run could not afford it yet.
-    const calls=unadvised(ledger)&&!adviceAffordable(ledger)?` data-model-calls="${adviceCallLimit(ledger)}"`:"";
+    const callLimit=unadvised(ledger)&&!adviceAffordable(ledger)?adviceCallLimit(ledger):0, calls=callLimit?` data-model-calls="${callLimit}"`:"";
     const target=`data-run-id="${escape(runId)}" data-sources="${sized.sources}" data-search-rounds="${sized.search_rounds}"${calls}`;
     const button=running()?"":advised.length?`<button data-action="raise-adopt" ${target}>${t("decisions.raise_adopt")}</button>`
       :`<button class="secondary" data-action="approve-limits" ${target}>${t("decisions.raise_limits",{sources:sized.sources,rounds:sized.search_rounds})}</button>`;
-    limitsNote=`<p>${sentence}</p>${button?`<div class="actions">${button}</div>`:""}`;
+    limitsNote=`<p>${sentence}</p>${button?`<p class="hint">${escape(raisedLimits({sources:sized.sources,searchRounds:sized.search_rounds,modelCalls:callLimit}))}</p><div class="actions">${button}</div>`:""}`;
   }else{
     if(low&&sized.search_rounds)roundsNote=`<p class="hint">${t("decisions.rounds",{used:rounds,limit:roundLimit})} <button class="secondary small" data-action="approve-search" data-run-id="${escape(runId)}" data-search-rounds="${sized.search_rounds}">${t("gap.raise_search",{count:sized.search_rounds})}</button></p>`;
     if(full&&sized.sources)sourcesNote=`<p class="hint">${t("decisions.sources",{fetched,limit:sourceLimit})} <button class="secondary small" data-action="approve-sources" data-run-id="${escape(runId)}" data-sources="${sized.sources}">${t("decisions.raise_sources",{count:sized.sources})}</button></p>`;
@@ -3584,21 +3701,70 @@ function scrollKeys(el) {
     return [`${base}#${n}`,node];
   });
 }
-// A redraw keeps typed input, every section the reader opened or closed and where each scrolling area stood.
-function replaceKeeping(el, html) {
-  // Selects too: the drawer redraws every few seconds while a job runs, and a choice in progress must survive it.
-  const values=new Map(Array.from(el.querySelectorAll?.("input[id]:not([type=checkbox]),textarea[id],select[id]")||[],field=>[field.id,field.value]));
+// What the editor put into a field beyond what its markup gave it, null for an untouched one: a value the server sent
+// is no input, so a redraw may show a newer one in its place (2026-12-22 review: a redraw put old saved values back
+// over new ones, and an emptied field was filled again).
+const drawnValue=field=>field.tagName==="SELECT"?(Array.from(field.options||[]).find(o=>o.defaultSelected)||field.options?.[0])?.value??"":field.defaultValue??"";
+const typedValue=field=>!field||field.readOnly||["checkbox","radio","file"].includes(field.type)||typeof field.value!=="string"||field.value===drawnValue(field)?null:field.value;
+// The control the keyboard is on, found again after a redraw: by its id, else by its tag and data attributes, else by
+// its text (2026-12-22 review: every redraw during a job threw a keyboard user back to the top of the page).
+const controlKey=el=>el.id?`#${el.id}`:JSON.stringify([el.tagName,{...el.dataset},Object.keys(el.dataset||{}).length?"":el.textContent||""]);
+function focusMark(root) {
+  const el=document.activeElement;
+  if(!el||el===root||!root?.contains?.(el))return null;
+  const key=controlKey(el), same=Array.from(root.querySelectorAll(el.tagName)).filter(x=>controlKey(x)===key);
+  let range=null;
+  try{if(typeof el.selectionStart==="number")range=[el.selectionStart,el.selectionEnd,el.selectionDirection||"none"];}catch{}
+  return {tag:el.tagName,key,index:Math.max(0,same.indexOf(el)),range};
+}
+function focusAgain(root, mark) {
+  if(!mark||root.contains(document.activeElement)&&document.activeElement!==root)return;
+  const el=Array.from(root.querySelectorAll(mark.tag)).filter(x=>controlKey(x)===mark.key)[mark.index];
+  if(!el)return;
+  el.focus({preventScroll:true});
+  if(mark.range)try{el.setSelectionRange(...mark.range);}catch{}
+}
+// A drawing that keeps what the editor did in a container: typed input, a changed tick, every section opened or closed,
+// where each scrolling area stood and the keyboard's place. The tick of an approval stays only while its card shows
+// exactly what it showed (data-approves): what the card names has changed otherwise, and it is read and ticked anew.
+const approvesOf=box=>box.closest?.("[data-approves]")?.dataset.approves;
+function keeping(el, draw) {
+  const focus=focusMark(el), fields=Array.from(el.querySelectorAll?.("input[id],textarea[id],select[id]")||[]);
+  const typed=fields.map(field=>[field.id,typedValue(field)]).filter(([,value])=>value!==null);
+  const ticks=fields.filter(field=>field.type==="checkbox"&&field.checked!==field.defaultChecked).map(field=>[field.id,field.checked,approvesOf(field)]);
   const states=new Map(detailKeys(el).map(([key,detail])=>[key,detail.open]));
   const scrolls=new Map(scrollKeys(el).filter(([,node])=>node.scrollTop>0).map(([key,node])=>[key,node.scrollTop]));
-  el.innerHTML=html;
+  draw();
   for(const [key,detail] of detailKeys(el))if(states.has(key))detail.open=states.get(key);
   for(const [key,node] of scrollKeys(el))if(scrolls.has(key))node.scrollTop=scrolls.get(key);
-  for(const [id,value] of values){const field=value?document.getElementById(id):null;if(field)field.value=value;}
-  // The model list belongs to the kept choice, not to the one the markup was drawn with.
-  const choice=document.getElementById("text-switch-choice"), model=document.getElementById("text-switch-model");
-  if(choice&&model)model.hidden=choice.value!=="openrouter";
-  const claudeModel=document.getElementById("text-switch-claude-model");
-  if(choice&&claudeModel)claudeModel.hidden=!CLAUDE_SWITCHES.has(choice.value);
+  for(const [id,value] of typed){
+    const field=document.getElementById(id);
+    if(!field)continue;
+    field.value=value;
+    // A select that no longer offers the choice keeps the one it was drawn with.
+    if(field.tagName==="SELECT"&&field.value!==value)field.value=drawnValue(field);
+  }
+  for(const [id,checked,approves] of ticks){
+    const box=document.getElementById(id);
+    if(box&&approvesOf(box)===approves)box.checked=checked;
+  }
+  syncTextSwitch();syncApprovalButton();
+  focusAgain(el,focus);
+}
+function replaceKeeping(el, html) { keeping(el,()=>{el.innerHTML=html;}); }
+// The model lists and the money limit belong to the choice shown, not to the one the markup was drawn with.
+function syncTextSwitch() {
+  const choice=document.getElementById("text-switch-choice")?.value;
+  if(!choice)return;
+  const show=(id,wanted)=>{const field=document.getElementById(id);if(field)field.hidden=!wanted;};
+  show("text-switch-model",choice==="openrouter");
+  show("text-switch-claude-model",CLAUDE_SWITCHES.has(choice));
+  show("text-switch-cost",billedProvider(choice));
+}
+// The approval card's button follows its tick.
+function syncApprovalButton() {
+  const box=$("audio-approval"), start=$("audio-start");
+  if(box&&start)start.disabled=!box.checked||!!audioBlockReason(undefined,true);
 }
 // Redraw a container only when its own markup changed. The browser adds open="" to an opened <details>,
 // so comparing with innerHTML would redraw, and close, it on every poll.
@@ -3623,9 +3789,9 @@ function renderServerNote() {
   box.hidden=!html;redraw(box,html);
   renderKeyNote();
 }
-// The reminder of a missing key on every page (studio.key_reminder): the Studio keeps its keys in memory only, so they
-// are gone after every restart, and a fresh page said nothing of it (2026-10-04: Jev went without it unseen). It names
-// each missing key, what needs it, in which projects, and what happens without it.
+// The reminder of a missing key on every page (studio.key_reminder): keys live in the system's credential store, or
+// for one session only where there is none (D-167), and a fresh page said nothing of a missing one (2026-10-04: Jev
+// went without it unseen). It names each missing key, what needs it, in which projects, and what happens without it.
 const KEY_NEED_TEXT=Object.fromEntries(["google_audio","elevenlabs_audio","gemini_audio","jev","openrouter_text","anthropic_text","perplexity_search"]
   .map(need=>[need,[tp(`key_need.${need}.what`),tp(`key_need.${need}.without`)]]));
 function keyReminderRows() {
@@ -3647,7 +3813,7 @@ function keyNote() {
     `${t("key_note.without",{consequences:mine(key).map(row=>KEY_NEED_TEXT[row.need][1]).join("; ")})}</p>`+
     (settingsPage?`<p class="hint">${t("key_note.below",{key:quoted(KEY_NAMES[key])})}</p>`:inlineKey(key==="openrouter"?"reminder-key":`reminder-${key}-key`,false,"",key,false))).join("");
   return `<details class="key-details"><summary><strong>${keys.length===1?t(`key.missing.${keys[0]}`):t("key_note.many",{count:keys.length})}</strong> · ${summary}</summary>${details}
-    <p class="hint">${t("key_note.hint")}</p></details>`;
+    <p class="hint">${t("key.inline_hint")}</p></details>`;
 }
 function renderKeyNote() {
   const box=$("key-note");
@@ -3663,12 +3829,12 @@ function clearKeyReminder(key="openrouter") {
 function renderJobView() {
   renderServerNote();
   const j=project?.job, box=$("job-status"), bar=$("job-bar");
-  const clear=()=>{box.hidden=true;box.innerHTML="";bar.hidden=true;bar.innerHTML="";lastJobView="";dock(false);};
+  const clear=()=>{box.hidden=true;box.innerHTML="";bar.hidden=true;redraw(bar,"");lastJobView="";dock(false);announceJob("");};
   if(overviewPage||!project){clear();return;}
   const details=step===PAGE.production?$("production-progress"):null;
-  if(details)replaceKeeping(details,renderProductionDetails());
+  if(details)redraw(details,renderProductionDetails());
   const audioPanel=step===PAGE.audio?$("audio-jobs"):null;
-  if(audioPanel){const cards=renderAudioJobs();replaceKeeping(audioPanel,cards?`<section class="panel audio-jobs"><h2>${t("audio_jobs.title")}</h2>${cards}</section>`:"");}
+  if(audioPanel){const cards=renderAudioJobs();redraw(audioPanel,cards?`<section class="panel audio-jobs"><h2>${t("audio_jobs.title")}</h2>${cards}</section>`:"");}
   // A run recorded without a Studio job (an older project) still shows its stop and its resume.
   const job=j||(project?.run&&project.run.status!=="completed"?{status:project.run.status,run:project.run}:null);
   const info=stopInfo(job), owner=j?jobPage():job?runPage(job.run):null;
@@ -3692,7 +3858,10 @@ function renderJobView() {
     const view=JSON.stringify({audio_jobs:project.audio_jobs,capacity:project.audio_capacity,submitting,drawerOpen,step,connectionLost,text:text&&{id:text.id,status:text.status,run:text.run?.run_id}});
     if(view===lastJobView)return;
     lastJobView=view;
-    bar.innerHTML=offlineMark()+renderAudioJobBar();
+    redraw(bar,offlineMark()+renderAudioJobBar());
+    const recording=project.audio_jobs.filter(a=>a.status==="running"), halted=stoppedAudio().length;
+    const named=id=>project.episodes?.find(e=>e.script.episode_id===id)?.script.title||id;
+    announceJob([recording.length>1?tp("audio_bar.many",{count:recording.length}):recording.length?tp("audio_bar.one",{title:named(recording[0].episode)}):"",halted?tp("audio_bar.halted",{count:halted}):""].filter(Boolean).join(" · ")||projectSummary());
     const body=audioTelemetry()+(text?telemetryBody(text):"");
     showDrawer(audioJobSummary(),body);
     return;
@@ -3752,11 +3921,12 @@ function renderJobView() {
     resumable&&running()?`<span class="hint">${t(audioRunning.length?"job.resume_after_audio":"job.resume_after_job")}</span>`:
     resumable&&!fresh?`<button class="secondary small" data-action="resume" data-run-id="${escape(r?.run_id||"")}">${t("button.resume")}</button>`:"";
   const jump=destination!==null&&destination!==undefined&&destination!==step?`<button class="secondary small status-link" data-step="${destination}">${links[destination]} →</button>`:"";
-  bar.innerHTML=offlineMark()+`<span class="job-dot ${tone}${connectionLost?" offline":""}" aria-hidden="true"></span><span class="job-text"><strong>${escape(title)}</strong>${meta}${elsewhere}</span>`+
-    control+jump+audioNote;
+  redraw(bar,offlineMark()+`<span class="job-dot ${tone}${connectionLost?" offline":""}" aria-hidden="true"></span><span class="job-text"><strong>${escape(title)}</strong>${meta}${elsewhere}</span>`+
+    control+jump+audioNote);
+  announceJob(title);
   if(research)replaceKeeping(research,job.progress?.phase==="research"?renderResearchPanel(job,r,active,questionOpen,researchOpen,researchBlocked,reopenable,resumable):"");
   const live=$("research-live");
-  if(live)live.innerHTML=lastLine?.text?`<section class="panel live-panel" aria-live="polite"><div class="panel-title"><h2>Live</h2><span class="hint">${lastLine.at?t("time.ago",{age:progressAge(lastLine.at)}):""}</span></div><p class="live-text">${escape(lastLine.text)}</p><button class="quiet small" data-action="drawer-toggle">${t("live.all")}</button></section>`:"";
+  if(live)live.innerHTML=lastLine?.text?`<section class="panel live-panel"><div class="panel-title"><h2>Live</h2><span class="hint">${lastLine.at?t("time.ago",{age:progressAge(lastLine.at)}):""}</span></div><p class="live-text">${escape(lastLine.text)}</p><button class="quiet small" data-action="drawer-toggle">${t("live.all")}</button></section>`:"";
   // The engine room holds telemetry only (D-164): what happened and what to do stand on the step's page. A text run
   // shows its own; a running chat, check, sample or companion kit its progress; a finished one hands the room to the
   // project's text run, or the room closes.
@@ -3768,6 +3938,12 @@ function renderJobView() {
   const traceList=box.querySelector?.(".trace-lines");
   if(traceList)traceList.scrollTop=traceAtEnd?traceList.scrollHeight:traceScroll;
 }
+// A screen reader hears a job's state when it changes, not every count and minute the strip shows: the strip was a live
+// region of its own and was read out with each redraw (2026-12-22 review).
+function announceJob(text) {
+  const box=$("job-say");
+  if(box&&box.textContent!==text)box.textContent=text;
+}
 // The strip at the top (D-185) is the one place for the running or stopped job; it is there only while the bar has
 // something to say, and the sticky parts of the page sit below it.
 function renderJob() {
@@ -3775,6 +3951,12 @@ function renderJob() {
   const shown=!$("job-bar").hidden, strip=$("topbar");
   if(strip)strip.hidden=!shown;
   document.body?.classList?.toggle?.("has-strip",shown);
+  syncStrip();
+}
+// The strip's height for what sticks below it: on a phone its text and buttons take two or three lines.
+function syncStrip() {
+  const strip=$("topbar");
+  if(strip&&!strip.hidden)document.body?.style?.setProperty?.("--strip",`${strip.offsetHeight||48}px`);
 }
 // The dock opens only with something to show; its head is the one toggle (D-164).
 function showDrawer(summary, body) {
@@ -3822,26 +4004,90 @@ function audioTelemetry() {
   const title=id=>project.episodes?.find(e=>e.script.episode_id===id)?.script.title||id;
   return (project?.audio_jobs||[]).filter(a=>a.status==="running").map(a=>`<section class="audio-job"><strong>${escape(title(a.episode))}</strong>${audioPhase(a.progress)}</section>`).join("");
 }
-// Unfinished input survives a re-render of the same project; a project switch starts clean.
-const FORM_IDS=["chat-message","outline-feedback","episode-minutes","script-feedback","listening-note","style-notes","spoken-forms","host-name-a","host-name-b","plan-max-tasks","api-key","audio-key","stop-key","stop-feedback","queue-key"];
+// Unsent input (drafts) belongs to what it was typed for: a feedback to its episode, a decision's reason to its run, the
+// rest to its project. It survives every drawing of the page and is there again when the editor comes back; it is
+// dropped once it was sent. 2026-12-22 review: a feedback typed for one episode stood in the field of the next one, and
+// deciding one blocked question deleted the reasons typed for the others.
+const FORM_IDS=["chat-message","outline-feedback","episode-minutes","script-feedback","script-minutes","listening-note","style-notes","spoken-forms","host-name-a","host-name-b",
+  "plan-max-tasks","stop-feedback","stop-cost","residual-note","work-citation-new","own-audio-model","own-voice-a","own-voice-b","own-voice-c"];
+const FORM_TICKS=["listening-done","seed-corpus","own-alternate"];
+// Fields of their own per question, objection or passage.
+const FORM_ROWS=["gap-reason-","retry-hint-","dispute-note-","access-criterion-","spoken-"];
+// A typed key stays for the same page only and is never kept beside the page.
+const KEY_FORM_IDS=[...Object.values(KEY_FIELDS),"audio-key","queue-key",...["","google-","elevenlabs-","anthropic-","perplexity-"].map(key=>`stop-${key}key`)];
+const EPISODE_FORM=/^(script-(feedback|minutes)|listening-|spoken-(?!forms$))/, RUN_FORM=/^(stop-|gap-|retry-|dispute-|residual-|access-|plan-)/;
+const drafts=new Map();
+// What the page on the screen was drawn for; the state may already name the next one when its fields are read.
+const drawContext=()=>({project:project?.id||"",page:overviewPage?"overview":settingsPage?"settings":pageKeys[step],
+  episode:(step===PAGE.audio?project?.episodes?.[episodeIndex]?.script.episode_id:scriptEpisodeId)||"",run:project?.job?.run?.run_id||project?.run?.run_id||""});
+let drawn=null;
+const draftKey=(id,c)=>[c.project,EPISODE_FORM.test(id)?c.episode:RUN_FORM.test(id)?c.run:"",id].join("|");
+const formRows=()=>Array.from($("content")?.querySelectorAll?.(FORM_ROWS.map(prefix=>`[id^="${prefix}"]`).join(","))||[]);
 function formSnapshot() {
-  const values={};
-  for(const id of FORM_IDS){const el=$(id);if(el&&typeof el.value==="string"&&el.value!=="")values[id]=el.value;}
-  const done=$("listening-done");
-  return {projectId:project?.id||null,values,listening:!!done?.checked};
+  const context=drawn||drawContext(), values={}, ticks={}, bases={}, keys={}, seen=[];
+  for(const field of [...FORM_IDS.map($),...formRows()]){
+    if(!field)continue;
+    const id=field.id||FORM_IDS.find(name=>$(name)===field), value=typedValue(field);
+    seen.push(id);
+    if(value===null)continue;
+    values[id]=value;
+    // The saved state the text was typed over: saving names it, so a newer one is never overwritten unseen.
+    if(field.dataset?.base!==undefined)bases[id]=field.dataset.base;
+  }
+  for(const id of FORM_TICKS){const box=$(id);if(!box)continue;seen.push(id);if(!!box.checked!==!!box.defaultChecked)ticks[id]=!!box.checked;}
+  for(const id of KEY_FORM_IDS){const value=typedValue($(id));if(value)keys[id]=value;}
+  return {context,values,ticks,bases,keys,seen};
 }
 function formRestore(saved) {
-  if(!saved||saved.projectId!==(project?.id||null))return;
-  for(const [id,value] of Object.entries(saved.values)){const el=$(id);if(el)el.value=value;}
-  const done=$("listening-done");
-  if(saved.listening&&done)done.checked=true;
+  const now=drawContext();
+  if(saved){
+    for(const id of saved.seen)drafts.delete(draftKey(id,saved.context));
+    for(const [id,value] of Object.entries(saved.values))drafts.set(draftKey(id,saved.context),{value,base:saved.bases[id]});
+    for(const [id,checked] of Object.entries(saved.ticks))drafts.set(draftKey(id,saved.context),{checked});
+    if(saved.context.project===now.project&&saved.context.page===now.page)
+      for(const [id,value] of Object.entries(saved.keys)){const field=$(id);if(field)field.value=value;}
+  }
+  for(const field of [...FORM_IDS.map(id=>[id,$(id)]),...FORM_TICKS.map(id=>[id,$(id)]),...formRows().map(row=>[row.id,row])]){
+    const [id,el]=field, draft=el&&drafts.get(draftKey(id,now));
+    if(!draft)continue;
+    if(draft.checked!==undefined){el.checked=draft.checked;continue;}
+    el.value=draft.value;
+    if(el.tagName==="SELECT"&&el.value!==draft.value)el.value=drawnValue(el);
+    if(draft.base!==undefined&&el.dataset)el.dataset.base=draft.base;
+  }
 }
+// Input that was sent or saved is no draft any more; context: the page it was sent from (drawn).
+function dropDrafts(ids, context=drawn||drawContext()) {
+  for(const id of ids){
+    drafts.delete(draftKey(id,context));
+    const field=$(id);
+    if(!field||draftKey(id,drawn||drawContext())!==draftKey(id,context))continue;
+    if(FORM_TICKS.includes(id))field.checked=!!field.defaultChecked;
+    else field.value=field.tagName===undefined?"":drawnValue(field);
+  }
+}
+// A file chosen for a work but not uploaded yet stays in its field while that field asks for the same work.
+const chosenFiles=root=>Array.from(root?.querySelectorAll?.("input[type=file][id]")||[]).filter(field=>field.files?.length&&field.id!=="chat-files");
+function putFilesBack(files) {
+  for(const old of files){const field=$(old.id);if(field&&field!==old&&field.getAttribute("aria-label")===old.getAttribute("aria-label"))field.replaceWith(old);}
+}
+const pageHtml=()=>settingsPage?renderSettings():overviewPage?renderOverview():[renderBrief,renderResearch,renderOutline,renderProduction,renderScript,renderAudio][step]();
+let drawnPage="";
 function render() {
-  const saved=formSnapshot();
+  const content=$("content"), saved=formSnapshot(), files=chosenFiles(content), focus=focusMark(content);
   renderNavigation();
-  $("content").innerHTML=settingsPage?renderSettings():overviewPage?renderOverview():[renderBrief,renderResearch,renderOutline,renderProduction,renderScript,renderAudio][step]();
-  renderJob(); formRestore(saved); syncPlayButtons(); syncReaderOffset();
+  drawnPage=pageHtml();content.innerHTML=drawnPage;drawn=drawContext();
+  renderJob(); formRestore(saved); putFilesBack(files); syncApprovalButton(); focusAgain(content,focus); syncPlayButtons(); syncReaderOffset();
   if(!overviewPage&&window.matchMedia?.("(max-width: 720px)")?.matches)$("steps").querySelector?.('[aria-current="page"]')?.scrollIntoView?.({inline:"center",block:"nearest"});
+}
+// The open page after a poll: drawn again only where it shows something else now, and then with everything the editor
+// did on it (keeping). The reader keeps its text and a playing recording its page; their changing parts are drawn alone.
+function refreshPage() {
+  if(step===PAGE.scripts&&readingSnapshot){refreshScriptReader();return;}
+  if(step===PAGE.audio&&Array.from(document.querySelectorAll("audio")).some(audio=>!audio.paused)){
+    refreshAudioPanel();redraw($("audio-queue"),renderAudioQueue());refreshRecordings();return;
+  }
+  if(pageHtml()!==drawnPage)keeping($("content"),render);
 }
 // Where this Studio is reachable: on the computer that runs it the address for the phone, when it was started for the WLAN.
 function studioPlace(b) {
@@ -3861,7 +4107,7 @@ async function selectProject(id, loaded=null, requestedPage=null) {
   overviewPage=false;settingsPage=false;
   pendingAttachments=[];drawerOpen=false;trialChecked=false;
   for(const key of Object.keys(accessChoices))delete accessChoices[key];
-  project=selected;projectLoads++;
+  project=selected;projectLoads++;shownApprovals={};
   episodeIndex=0;scriptEpisodeId=null;readingSnapshot=null;followWorkflow=requestedPage===null;briefChatOpen=false;
   step=requestedPage===null?recommendedPage():requestedPage;
   lastJobSignature=projectJobSignature(project);updatePageUrl();render();
@@ -3894,7 +4140,9 @@ async function downloadZip(url, fallback="") {
   setTimeout(()=>URL.revokeObjectURL(href),60000);
   notice(tp("download.zip_ready"),"ok");
 }
-async function sendSetupMessage(message) {
+// typed: the message comes from the composer; a suggested reply or a repeated message leaves a typed draft there
+// (2026-12-22 review: they deleted it).
+async function sendSetupMessage(message, typed=false) {
   message=message.trim();
   // A new trial needs no topic of its own (D-157): the server takes the sample topic of the brief's language.
   const trial=!project&&trialChecked&&!!boot?.trial;
@@ -3918,9 +4166,7 @@ async function sendSetupMessage(message) {
       pendingAttachments=[];
       await reloadProject(s);
     }
-    await start("assistant",{message},s);
-    const field=$("chat-message");
-    if(field)field.value="";
+    await start("assistant",{message},s,typed?["chat-message"]:[]);
   }finally{setupSending=false;refreshAttachmentComposer();}
 }
 async function applySetupProposal(s=actionScope()) {
@@ -3930,9 +4176,12 @@ async function applySetupProposal(s=actionScope()) {
   await reloadProject(s);await refreshProjects();ensureOn(s);render();notice(tp("summary.applied"),"ok");
 }
 // Starts a job of the project the action belongs to (s); the page follows it only from the page the click came from.
-async function start(action, extra={}, s=actionScope()) {
+// sent: the fields whose input travels with the job; taken by the server, it is no draft any more.
+async function start(action, extra={}, s=actionScope(), sent=[]) {
   if(!project) throw new Error(tp("start.no_project"));
   ensureOn(s);
+  if(submitting)throw new StillStarting(tp("audio.block.starting"));
+  const context=drawn||drawContext();
   const parallelAudio=action==="audio"||(action==="resume"&&extra.episode);
   const queueable=(action==="audio"&&!extra.rerender)||(action==="resume"&&isEleven((project.audio_jobs||[]).find(j=>j.run?.run_id===extra.run_id)?.provider));
   // A revision, or every remaining episode, is never refused for a running job: the server queues it (D-191, D-192).
@@ -3940,8 +4189,15 @@ async function start(action, extra={}, s=actionScope()) {
   if(parallelAudio?audioBlockReason(extra.episode,queueable):!textQueued&&running()) throw new Error(parallelAudio?audioBlockReason(extra.episode,queueable):tp("audio.block.running"));
   submitting=true;
   let response;
-  try { response=await projectApi(s,"/start",{action,...extra});await reloadProject(s,{signature:true}); }
+  try { response=await projectApi(s,"/start",{action,...extra});dropDrafts(sent,context);await reloadProject(s,{signature:true}); }
+  catch(error) {
+    // A conflict means the page is behind the server: it shows the current state, and the approval is read and ticked
+    // anew (2026-12-22 review).
+    if(error.status!==409||error instanceof LeftProject)throw error;
+    await reloadProject(s,{signature:true});submitting=false;render();throw error;
+  }
   finally { submitting=false; }
+  if($("notice").textContent===tp("audio.block.starting"))notice("");
   if(response?.queued){
     const key=action==="revise"?"start.queued_revision":action==="episodes"?"start.queued_series":action==="resume"?"start.queued_resume":response.held?"start.queued_held":"start.queued";
     notice(tp(key,{position:Number(response.position)}),"ok");render();return response;
@@ -3977,6 +4233,7 @@ async function decideDispute(button, s=actionScope()) {
   const id=button.dataset.objectionId;
   await projectApi(s,"/approve",{kind:"dispute",run_id:button.dataset.runId,objection_id:id,
     decision:button.dataset.decision,note:$("dispute-note-"+id)?.value||""});
+  dropDrafts(["dispute-note-"+id]);
   await reloadProject(s);lastJobView="";
   // The run resumes once, when the last dispute of the round is decided.
   if(!running()&&!disputes(project.job||{}).some(d=>!d.decision?.decision)){await resumeFrom(button,s);return true;}
@@ -4021,7 +4278,7 @@ async function resumeFrom(button, s=actionScope()) {
 }
 document.addEventListener("submit",event=>{
   event.preventDefault();attempt(async()=>{
-    if(event.target.id==="chat-form")await sendSetupMessage($("chat-message").value);
+    if(event.target.id==="chat-form")await sendSetupMessage($("chat-message").value,true);
   });
 });
 // Typing in the settings marks them unsaved; the key fields store on their own button and do not count.
@@ -4030,12 +4287,10 @@ document.addEventListener("change",event=>attempt(async()=>{
   markSettingsDirty(event.target);
   if(event.target.id==="chat-files")await queueAttachments(event.target.files);
   if(event.target.id==="trial-option"){trialChecked=!!event.target.checked;refreshAttachmentComposer();}
-  if(event.target.id==="text-switch-choice"&&$("text-switch-model"))$("text-switch-model").hidden=event.target.value!=="openrouter";
-  if(event.target.id==="text-switch-choice"&&$("text-switch-claude-model"))$("text-switch-claude-model").hidden=!CLAUDE_SWITCHES.has(event.target.value);
-  if(event.target.id==="text-switch-choice"&&$("text-switch-cost"))$("text-switch-cost").hidden=!billedProvider(event.target.value);
+  if(event.target.id==="text-switch-choice")syncTextSwitch();
   if(event.target.id==="episode-select"){episodeIndex=Number(event.target.value);scriptEpisodeId=project.episodes[episodeIndex]?.script.episode_id||scriptEpisodeId;readingSnapshot=null;render();}
   if(event.target.id==="script-select"){scriptEpisodeId=event.target.value;readingSnapshot=null;render();}
-  if(event.target.id==="audio-approval")$("audio-start").disabled=!event.target.checked||!!audioBlockReason(undefined,true);
+  if(event.target.id==="audio-approval")syncApprovalButton();
   // An access gap is accepted only for a refused source the editor chose (accessGapForm).
   if(String(event.target.id||"").startsWith("access-source-")){
     const id=event.target.id.slice("access-source-".length);accessChoices[id]=event.target.value;
@@ -4066,6 +4321,7 @@ document.addEventListener("change",event=>attempt(async()=>{
   if(event.target.hasAttribute?.("data-ui-language"))await chooseLanguage(event.target.value);
   if(event.target.hasAttribute?.("data-ui-theme"))chooseTheme(event.target.value);
 }));
+const busyButtons=new WeakSet();
 document.addEventListener("click",event=>{
   const zip=event.target.closest?.("a.download-all");
   if(zip){event.preventDefault();attempt(()=>downloadZip(zip.getAttribute("href"),zip.getAttribute("download")||""));return;}
@@ -4082,11 +4338,16 @@ document.addEventListener("click",event=>{
     }
     return;
   }
-  attempt(async()=>{
+  // A button pressed again while its action is on its way does nothing more, so a double click acts once. Listening and
+  // moving a queue row are meant to be repeated.
+  if(busyButtons.has(button))return;
+  const repeats=["playVoice","previewVoice","playEpisode","player","move"].some(key=>button.dataset[key]!==undefined);
+  if(!repeats)busyButtons.add(button);
+  Promise.resolve(attempt(async()=>{
     // Starting over or stopping costs finished work or a running call; such buttons say so first.
     if(button.dataset.confirm&&typeof window.confirm==="function"&&!window.confirm(button.dataset.confirm))return;
     // The project this click acts on: its requests and replies stop once the editor leaves it (actionScope).
-    const s=actionScope();
+    const s=actionScope(), context=drawn||drawContext();
     if(button.dataset.scroll){
       // A folded target (a dossier group, a long list) opens on the way.
       const target=$(button.dataset.scroll);
@@ -4094,7 +4355,7 @@ document.addEventListener("click",event=>{
       target?.scrollIntoView?.({block:"start"});return;
     }
     if(button.dataset.readerEpisode!==undefined){
-      const done=button.dataset.markRead&&readerEntries().find(row=>row.script.episode_id===button.dataset.markRead);
+      const done=button.dataset.markRead&&readEntry(button.dataset.markRead);
       if(done&&!done.preview&&done.hash&&!isRead(done))await saveReaderState({episode:done.script.episode_id,read:done.hash});
       scriptEpisodeId=button.dataset.readerEpisode;readingSnapshot=null;render();window.scrollTo(0,0);return;
     }
@@ -4129,20 +4390,21 @@ document.addEventListener("click",event=>{
     const action=button.dataset.action;if(!action)return;
     if(action==="drawer-toggle"){drawerOpen=!drawerOpen;lastJobView="";renderJob();return;}
     if(action==="mark-read"){
-      const e=readerEntries().find(row=>row.script.episode_id===button.dataset.episode);
+      const e=readEntry(button.dataset.episode);
       if(e)await saveReaderState({episode:e.script.episode_id,read:isRead(e)?"":e.hash});
       render();return;
     }
-    if(action==="refresh-script"){readingSnapshot=null;$("content").innerHTML=renderScript();return;}
+    if(action==="refresh-script"){readingSnapshot=null;render();return;}
     if(action==="quit"){
       // Quitting stops every project's jobs, not only the open one's.
       let busy=running()?[project?.config?.topic||tp("act.quit.open_project")]:[];
       if(boot.capabilities?.project_overview){const all=await loadOverview().catch(()=>null);if(all)busy=all.projects.filter(runningOf).map(p=>p.topic);}
       if(busy.length&&typeof window.confirm==="function"&&!window.confirm(tp("act.quit.confirm",{jobs:busy.join(", ")})))return;
-      await api("/api/quit",{});project=null;$("job-status").hidden=true;$("job-bar").hidden=true;$("content").innerHTML=`<section class="empty"><h1>${t("act.quit.title")}</h1><p>${t("act.quit.text")}</p></section>`;return;
+      await api("/api/quit",{});quitDone=true;project=null;$("job-status").hidden=true;$("job-bar").hidden=true;$("content").innerHTML=`<section class="empty"><h1>${t("act.quit.title")}</h1><p>${t("act.quit.text")}</p></section>`;return;
     }
+    if(action==="workspace-check"){await checkWorkspace();return;}
     if(action==="apply-proposal"){await applySetupProposal(s);return;}
-    if(action==="open-settings"){await showSettings();return;}
+    if(action==="open-settings"){await showSettings();if(button.dataset.section)$(button.dataset.section)?.scrollIntoView?.({block:"start"});return;}
     if(action==="resume-stopped-audio"){await resumeStoppedAudio(s);return;}
     if(action==="save-settings"){await saveSettings();return;}
     if(action==="pair-sample"){await pairSample(button);return;}
@@ -4190,6 +4452,7 @@ document.addEventListener("click",event=>{
     if(action==="retry-task"){
       const hint=$("retry-hint-"+button.dataset.taskId)?.value||"";
       await projectApi(s,"/approve",{kind:"retry",run_id:button.dataset.runId,task_id:button.dataset.taskId,hint});
+      dropDrafts(["retry-hint-"+button.dataset.taskId],context);
       await reloadProject(s);lastJobView="";render();notice(tp("act.retry_requested",{resume:quoted(tp("button.resume"))}),"ok");return;
     }
     if(action==="production-report"){
@@ -4213,6 +4476,11 @@ document.addEventListener("click",event=>{
       await reloadProject(s);render();notice(tp("act.unqueued"),"ok");return;
     }
     if(action==="queue-hold"||action==="queue-clear"||action==="queue-move"){await changeQueue(action,button.dataset,s);return;}
+    if(action==="release-revisions"){
+      const result=await projectApi(s,"/revision_queue",{release:true,job_id:button.dataset.jobId});
+      ensureOn(s);project.revision_queue=result.revision_queue;project.revisions_held=result.revisions_held;
+      await reloadProject(s,{signature:true});render();notice(tp("revision_queue.released"),"ok");return;
+    }
     if(action==="unqueue-revision"){
       // The episode too, for a server older than the key (D-192), which removes by episode.
       await projectApi(s,"/revision_queue",{key:button.dataset.key,episode:button.dataset.episode});
@@ -4221,16 +4489,29 @@ document.addEventListener("click",event=>{
     if(action==="audio-all"||action==="audio-music"){
       const music=action==="audio-music";
       if(!$(music?"audio-music-all":"audio-approve-all")?.checked)throw new Error(tp("act.confirm_read"));
-      const rows=music?musicOnlyRecordings():pendingRecordings();let started=0,queued=0;
-      // Every approval is built from the page the editor confirmed, before the first request (2026-11-14 review: the
-      // loop read the project anew each time and approved the episodes of the project opened meanwhile).
-      const requests=rows.map(e=>({action:"audio",...audioRequest(e.script.episode_id),approve_audio:true}));
-      for(const request of requests){
-        const response=await projectApi(s,"/start",request);
-        if(response?.queued)queued++;else started++;
-      }
+      if(submitting)throw new StillStarting(tp("audio.block.starting"));
+      // The card's own list as it was drawn, without an episode that is recorded, recording or queued meanwhile. Every
+      // approval is built before the first request (2026-11-14 review: the loop read the project anew each time and
+      // approved the episodes of the project opened meanwhile).
+      const open=new Set((music?musicOnlyRecordings():pendingRecordings()).map(e=>e.script.episode_id));
+      const requests=(shownApprovals[music?"music":"all"]||[]).filter(row=>open.has(row.episode))
+        .map(row=>({action:"audio",...row,approve_audio:true,...(music?{montage_only:true}:{})}));
+      let started=0,queued=0,failure=null;
+      submitting=true;
+      try{
+        for(const request of requests){
+          const response=await projectApi(s,"/start",request);
+          if(response?.queued)queued++;else started++;
+        }
+      }catch(error){failure=error;}
+      finally{submitting=false;}
+      if(failure instanceof LeftProject)throw failure;
+      // Whatever was refused, the page shows what the server holds now, and the message says what went through.
       await reloadProject(s,{signature:true});render();
-      notice(tp("act.audio_all",{count:rows.length,started,queued}),"ok");return;
+      if(failure&&!(started+queued))throw failure;
+      if(failure)throw new Error(tp("act.audio_all_partial",{count:requests.length,done:started+queued,message:errorText(failure)}));
+      if(!requests.length)throw new Error(tp("act.audio_all_none"));
+      notice(tp("act.audio_all",{count:requests.length,started,queued}),"ok");return;
     }
     if(action==="text-switch"){
       const choice=button.dataset.choice||$("text-switch-choice")?.value||"claude_first";
@@ -4249,6 +4530,7 @@ document.addEventListener("click",event=>{
     }
     if(action==="finish-residual"){
       await projectApi(s,"/approve",{kind:"residual",run_id:button.dataset.runId,note:$("residual-note")?.value||""});
+      dropDrafts(["residual-note"],context);
       await reloadProject(s);lastJobView="";render();
       notice(running()?tp("act.residual_running"):tp("act.residual_resume",{resume:quoted(tp("button.resume"))}),"ok");return;
     }
@@ -4264,6 +4546,7 @@ document.addEventListener("click",event=>{
     if(action==="accept-gap"){
       const reason=$("gap-reason-"+button.dataset.taskId)?.value||"";
       await projectApi(s,"/approve",{kind:"gap",run_id:button.dataset.runId,task_id:button.dataset.taskId,reason});
+      dropDrafts(["gap-reason-"+button.dataset.taskId],context);
       await reloadProject(s);lastJobView="";render();notice(tp("act.gap_accepted",{resume:quoted(tp("button.resume"))}),"ok");return;
     }
     if(action==="approve-plan"){
@@ -4276,6 +4559,7 @@ document.addEventListener("click",event=>{
       const cost=Number($("stop-cost")?.value||0);
       if(!(cost>0))throw new Error(tp("act.cost_missing"));
       await projectApi(s,"/approve",{kind:"model_calls",run_id:button.dataset.runId,cost_usd:cost});
+      dropDrafts(["stop-cost"],context);
       if(button.dataset.thenResume&&!running()){await resumeFrom(button,s);notice(`${tp("act.cost_approved",{cost:usd(cost)})} ${tp("act.carries_on")}`,"ok");return;}
       await reloadProject(s);lastJobView="";render();notice(tp("act.cost_approved",{cost:usd(cost)}),"ok");return;
     }
@@ -4293,7 +4577,8 @@ document.addEventListener("click",event=>{
     if(action==="save-notes"){
       if($("style-notes").value.trim()!==(project.style_notes||"").trim()&&!confirmPaused(["notes"]))return;
       await projectApi(s,"/save",{config:project.config,config_hash:project.config_hash,
-        text:project.text,style_notes:$("style-notes").value,style_notes_hash:project.style_notes_hash});
+        text:project.text,style_notes:$("style-notes").value,style_notes_hash:baseOf("style-notes",project.style_notes_hash)});
+      dropDrafts(["style-notes"],context);
       await reloadProject(s);render();
       notice(tp("act.notes_saved"),"ok");return;
     }
@@ -4301,9 +4586,10 @@ document.addEventListener("click",event=>{
       const e=project.episodes[episodeIndex];
       await projectApi(s,"/listening_review",{episode:e.script.episode_id,
         reviewed:$("listening-done").checked,note:$("listening-note").value});
+      dropDrafts(["listening-done","listening-note"],context);
       await reloadProject(s);render();notice(tp("act.listening_saved"),"ok");return;
     }
-    if(action==="spoken-override"){await saveSpokenOverride(button.dataset.episode,button.dataset.segment,s);return;}
+    if(action==="spoken-override"||action==="spoken-remove"){await saveSpokenOverride(button.dataset.episode,button.dataset.segment,s,action==="spoken-remove");return;}
     if(action==="audio"&&button.dataset.rerender){await rerenderEpisode(button.dataset.episode,s);return;}
     const extra={};
     if(action==="audio_samples"){
@@ -4328,15 +4614,25 @@ document.addEventListener("click",event=>{
     if(action==="expression"||action==="publish_kit")extra.episodes=button.dataset.episode?[button.dataset.episode]:[];
     if(action==="publish_kit"&&button.dataset.fresh)extra.fresh=true;
     if(action==="publish_kit"&&button.dataset.podcast)extra.podcast=true;
-    if(action==="copy-text"){await navigator.clipboard?.writeText($(button.dataset.source)?.value||"");notice(tp("act.copied"),"ok");return;}
-    await start(action,extra,s);
-    // A sent request leaves no stale draft behind; unsent drafts survive re-renders elsewhere.
-    if(action==="replan"&&$(button.dataset.feedback||"outline-feedback"))$(button.dataset.feedback||"outline-feedback").value="";
-    if(action==="revise"&&$("script-feedback"))$("script-feedback").value="";
-    if(action==="revise"&&$("script-minutes"))$("script-minutes").value="";
-    if((action==="episode"||action==="episodes")&&$("episode-minutes"))$("episode-minutes").value="";
-  });
+    if(action==="copy-text"){
+      if(await copyText($(button.dataset.source)))notice(tp("act.copied"),"ok");else notice(tp("act.copy_failed"),"warn");return;
+    }
+    // A sent request leaves no stale draft behind; what a button sent of its own leaves the typed text alone.
+    const sent=action==="replan"?[button.dataset.feedback||"outline-feedback"]:action==="revise"&&button.dataset.message===undefined?["script-feedback","script-minutes"]:
+      action==="episode"||action==="episodes"?["episode-minutes"]:action==="research"?["seed-corpus"]:[];
+    await start(action,extra,s,sent);
+  })).finally(()=>busyButtons.delete(button));
 });
+// Copies a field's text. Over http, as the phone reaches the Studio over the WLAN, a browser offers no clipboard: the
+// text is selected and copied the old way, and false says that this failed too (2026-12-22 review: the page said
+// "Kopiert." with nothing copied).
+async function copyText(field) {
+  if(!field)return false;
+  const clipboard=globalThis.navigator?.clipboard;
+  if(clipboard?.writeText)try{await clipboard.writeText(field.value||"");return true;}catch{}
+  field.focus?.();field.select?.();field.setSelectionRange?.(0,(field.value||"").length);
+  try{return document.execCommand?.("copy")===true;}catch{return false;}
+}
 // Polls run one at a time, the overview's every ten seconds, and a hidden tab's once a minute, enough for its title;
 // showing the tab again polls at once (2026-10-02: hidden tabs polled every 2.5 s and slow answers overlapped, each
 // poll holding the server's lock). Each answer names the server instance: a new one means a restart, so the session
@@ -4344,8 +4640,11 @@ document.addEventListener("click",event=>{
 // timeout: how long one poll request may take before it counts as no connection (pollSignal).
 const POLL_MS={overview:10000,hidden:60000,timeout:30000};
 let pollRunning=false, lastPollAt={overview:0,hidden:0};
+// A Studio the editor ended answers no more; that is no lost connection (2026-12-22 review: an error stood beside the
+// goodbye).
+let quitDone=false;
 async function poll() {
-  if(pollRunning)return;
+  if(pollRunning||quitDone)return;
   const now=Date.now(), hidden=!!document.hidden;
   if(hidden&&now-lastPollAt.hidden<POLL_MS.hidden)return;
   if(!hidden&&overviewPage&&now-lastPollAt.overview<POLL_MS.overview)return;
@@ -4396,36 +4695,23 @@ async function pollOnce() {
     const changed=projectJobSignature(next)!==lastJobSignature;
     // A chat, a check or a voice sample answers where it was started; its end does not move the page.
     const auxiliary=["assistant","check","audio_sample","audio_samples"].includes((next.main_job??next.job)?.action);
-    const destination=followWorkflow&&!auxiliary?recommendedPage(next):step;
-    const scriptsChanged=scriptCollectionKey(project)!==scriptCollectionKey(next);
-    const readerOpen=step===PAGE.scripts&&readingSnapshot;
-    // Keep unfinished form edits and the script being reviewed stable during polling.
+    const destination=followWorkflow&&!settingsPage&&!auxiliary?recommendedPage(next):step;
     const samplesChanged=JSON.stringify(project.voice_samples)!==JSON.stringify(next.voice_samples);
     const chatChanged=JSON.stringify(project.chat)!==JSON.stringify(next.chat);
-    const attachmentsChanged=JSON.stringify(project.attachments)!==JSON.stringify(next.attachments);
-    const queuesChanged=queuesKey(project)!==queuesKey(next);
-    project.audio_queue=next.audio_queue;project.audio_queue_held=next.audio_queue_held;
-    project.revision_queue=next.revision_queue;project.revisions_held=next.revisions_held;
-    project.job=next.job;project.run=next.run;project.voice_samples=next.voice_samples;
-    project.chat=next.chat;project.proposal_hash=next.proposal_hash;project.proposal_applied=next.proposal_applied;
-    project.attachments=next.attachments;project.proposal_current=next.proposal_current;
-    project.audio_jobs=next.audio_jobs;project.audio_capacity=next.audio_capacity;
-    project.episodes=next.episodes;project.script_previews=next.script_previews;
-    project.main_job=next.main_job;project.chat_budget=next.chat_budget;project.reader_state=next.reader_state;project.download_zip=next.download_zip;renderNavigation();renderJob();
+    const instance=project.server?.instance;
+    // The page takes over all the server sent, content_version included (2026-12-22 review: a chosen list of fields was
+    // copied, so during a long job the series board, the missing works and the restart note stood still, and from the
+    // first new content on every poll loaded the whole project again).
+    project=next;lastJobSignature=projectJobSignature(next);
+    renderNavigation();renderJob();
+    if(settingsPage)return;
     if(samplesChanged)refreshVoiceLibrary();
-    if(changed||destination!==step){lastJobSignature=projectJobSignature(next);project=next;
-      const finishedResult=next.job?.status==="completed"&&!!(next.job.sample||next.job.checks);
-      if(followWorkflow){step=destination;updatePageUrl();}
-      // A playing episode keeps its player: the audio page refreshes its parts instead of rebuilding.
-      const playing=[...document.querySelectorAll("audio")].some(audio=>!audio.paused);
-      if(readerOpen&&step===PAGE.scripts){renderNavigation();renderJob();refreshScriptReader();}
-      else if(playing&&step===PAGE.audio){renderNavigation();lastJobView="";renderJob();refreshAudioPanel();refreshRecordings();}
-      else render();
-      // A check answers beside its button, a voice sample in the voice list; the engine room stays closed.
-      if(finishedResult)notice(next.job.checks?tp("act.check_done",{checks:quoted(tp("checks.title"))}):tp("act.sample_done",{voices:quoted(tp("voices.listen"))}),"ok");
-    }else if(scriptsChanged&&step===PAGE.scripts)refreshScriptReader();
-    else if((chatChanged||attachmentsChanged)&&step===PAGE.brief){refreshAttachmentComposer();if(chatChanged)scrollChatToEnd();}
-    else if(queuesChanged)refreshQueues();
+    if(destination!==step){step=destination;updatePageUrl();render();}
+    else refreshPage();
+    if(chatChanged&&step===PAGE.brief)scrollChatToEnd();
+    // A check answers beside its button, a voice sample in the voice list; the engine room stays closed.
+    if(changed&&next.job?.status==="completed"&&(next.job.sample||next.job.checks))
+      notice(next.job.checks?tp("act.check_done",{checks:quoted(tp("checks.title"))}):tp("act.sample_done",{voices:quoted(tp("voices.listen"))}),"ok");
   }catch(error){
     // Only a missing answer is a lost connection; a refusal of the running server says what it refused.
     if(error.network){connectionLost=true;lastJobView="";renderJob();notice(tp("act.connection_lost"),"error");}
@@ -4448,7 +4734,7 @@ function localizePage() {
 localizePage();
 applyTheme();
 wirePlayer();
-window.addEventListener("resize",()=>{syncReaderOffset();syncPlayerOffset();});
+window.addEventListener("resize",()=>{syncStrip();syncReaderOffset();syncPlayerOffset();});
 window.addEventListener("beforeunload",event=>{if(settingsPage&&settingsDirty){event.preventDefault();event.returnValue="";}});
 attempt(async()=>{
   const startupEpoch=navigationEpoch;

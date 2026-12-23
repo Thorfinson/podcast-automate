@@ -267,6 +267,9 @@ class ElevenLabsEpisodeTests(unittest.TestCase):
         self.assertEqual((inputs["speech_version"], inputs["passages"]["version"]),
                          ("elevenlabs_tts.v1", "elevenlabs_passages.v1"))
         report = json.loads((self.root / "episodes/ep_001/audio_latest.json").read_text(encoding="utf-8"))
+        # What the recording was billed, and what its takes cost whenever they were made (2026-12-23).
+        self.assertEqual((report["speech_usage"]["requests"], report["speech_usage"]["refused"],
+                          report["speech_usage"]["credits"], report["takes_credits"]), (calls, 0, 416 * calls, 416 * calls))
         timeline = json.loads((self.root / report["parts"][0]["audio"]).with_name("timeline.json").read_text())
         self.assertEqual(timeline["schema_version"], "1.1")
         self.assertEqual([row["segment_ids"] for row in timeline["segments"]],

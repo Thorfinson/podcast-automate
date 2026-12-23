@@ -26,6 +26,8 @@ jobs:
           ruff=$(python -c "import tomllib; print(next(d for d in tomllib.load(open('pyproject.toml', 'rb'))['project']['optional-dependencies']['dev'] if d.startswith('ruff')))")
           python -m pip install "$ruff"
           ruff check --output-format=github .
+      - name: Check that the test map in AGENTS.md names every test module (scripts/test_map.py)
+        run: python scripts/test_map.py --check
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
@@ -33,9 +35,9 @@ jobs:
         run: node --check src/podcast_automate/web/app.js
 
   changes:
-    # Whether the change touches a file a test can read; docs, the project page, evals and the issue and pull request
-    # templates cannot break a test, so a change of only those skips the test legs (scripts/ci_changes.py, D-205). A
-    # renamed file counts on both sides, and README.md and LICENSE count as build inputs.
+    # Whether the change touches a file a test can read; docs, the project page, the evals run by hand and the issue and
+    # pull request templates cannot break a test, so a change of only those skips the test legs (scripts/ci_changes.py,
+    # D-205). A renamed file counts on both sides, and README.md and LICENSE count as build inputs.
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.diff.outputs.code }}

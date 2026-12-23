@@ -1,14 +1,17 @@
+import http.client
 import io
 import json
+import socket
 import unittest
 import zipfile
 from pathlib import Path, PureWindowsPath
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from urllib.parse import unquote
 
 from podcast_automate.downloads import episode_filename, podcast_download, podcast_zip
 from podcast_automate.errors import AppError
 from podcast_automate.storage import project_hash, project_lock, write_json, write_yaml
+from podcast_automate.studio import StudioHandler
 from tests.script_fixtures import example_script
 from tests import test_studio
 
@@ -114,16 +117,66 @@ class DownloadTests(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertEqual(json.loads(body)["code"], "project_busy")
 
-    def test_zip_cleanup_and_lock_survive_an_aborted_download(self):
+    def test_the_project_is_free_while_its_zip_is_sent_and_an_aborted_download_cleans_up(self):
+        # Review 2026-12-23: the lock was held until the browser had read the last byte, so a paused download refused
+        # every start in the project. It now ends with the finished archive, which needs the project no more.
         self.episode(1)
         with self.assertRaises(ConnectionResetError):
             with podcast_zip(self.root) as (path, _):
-                self.assertTrue(path.is_file())
-                with self.assertRaises(AppError):
-                    self.app.delete("example", {"confirm_id": "example", "config_hash": project_hash(self.config)})
+                with project_lock(self.root):
+                    pass
+                self.app.delete("example", {"confirm_id": "example", "config_hash": project_hash(self.config)})
+                with zipfile.ZipFile(path) as archive:
+                    self.assertIsNone(archive.testzip())
                 raise ConnectionResetError("client left")
         self.assertFalse(path.exists())
-        self.assertTrue((self.root / "project.yaml").exists())
+
+    def test_a_paused_download_of_one_recording_leaves_the_project_free(self):
+        self.episode(1)
+        audio = self.root / "exports/ep_001/run_test/part_01/audio.mp3"
+        audio.write_bytes(b"\0" * 30_000_000)  # More than the connection buffers, so the server has to wait.
+        connection = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=10)
+        try:
+            connection.sendall(f"GET /download/example/file/exports/ep_001/run_test/part_01/audio.mp3 HTTP/1.1\r\n"
+                               f"Host: 127.0.0.1:{self.server.server_port}\r\n\r\n".encode())
+            self.assertIn(b"200 OK", connection.recv(1000))
+            with project_lock(self.root):  # What every start, save and automatic resume needs.
+                pass
+        finally:
+            connection.close()
+
+    def test_an_error_in_the_middle_of_a_download_ends_it_without_a_second_answer(self):
+        """Review 2026-12-23: the refusal was written into the file being sent."""
+        self.episode(1)
+        with patch.object(StudioHandler, "send_response", autospec=True, side_effect=StudioHandler.send_response) as answers, \
+                patch("podcast_automate.studio.STALLED_DOWNLOAD_SECONDS", "never"), \
+                self.assertLogs("podcast_automate.studio", "WARNING"):  # settimeout raises after the headers.
+            connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+            connection.request("GET", "/download/example/file/exports/ep_001/run_test/part_01/audio.mp3")
+            response = connection.getresponse()
+            with self.assertRaises(http.client.IncompleteRead) as cut:
+                response.read()
+            connection.close()
+        self.assertEqual((cut.exception.partial, answers.call_count), (b"", 1))
+
+    def test_the_end_of_a_recording_can_be_asked_for(self):
+        self.episode(1)
+        path = "/download/example/file/exports/ep_001/run_test/part_01/audio.mp3"
+        whole = self.request(path)[1]
+        status, body, headers = self.request(path, headers={"Range": "bytes=-3"})
+        self.assertEqual((status, body, headers["Content-Range"]),
+                         (206, whole[-3:], f"bytes {len(whole) - 3}-{len(whole) - 1}/{len(whole)}"))
+        self.assertEqual(self.request(path, headers={"Range": "bytes=-99999"})[1], whole)
+        for wrong in ("bytes=-0", "bytes=-", f"bytes={len(whole)}-", "bytes=a-"):
+            with self.subTest(wrong):
+                self.assertEqual(self.request(path, headers={"Range": wrong})[0], 416)
+
+    def test_the_zip_is_built_under_the_projects_lock(self):
+        self.episode(1)
+        with project_lock(self.root), self.assertRaises(AppError) as busy:
+            with podcast_zip(self.root):
+                pass
+        self.assertEqual(busy.exception.code, "project_busy")
 
     def test_names_are_bounded_and_safe_on_windows_mac_and_linux(self):
         name = episode_filename('.. / Bad:"<>|*?\r\n' + "Ä" * 250, "ep_012", "話" * 300, 1, 2, 3, language="de-DE")

@@ -2,12 +2,13 @@
 title: Security
 doc_type: security
 status: current
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-23
 covers:
   - src/podcast_automate/google_speech.py
   - src/podcast_automate/studio.py
   - src/podcast_automate/studio_worker.py
   - src/podcast_automate/scripting.py
+  - src/podcast_automate/story_agent.py
   - src/podcast_automate/research.py
   - src/podcast_automate/sources.py
   - src/podcast_automate/downloads.py
@@ -43,7 +44,7 @@ the processing you commissioned:
 
 | What leaves the computer | To whom | When |
 | --- | --- | --- |
-| Prompts with the selected content: brief, chat messages, text of attachments and provided works, source sections, plans, scripts and reviews | OpenAI (Codex CLI, your ChatGPT subscription) or Anthropic (Claude Code CLI, your claude.ai login, Claude Max) | every text call the selection routes to that subscription, live web research included |
+| Prompts with the selected content: brief, chat messages, text of attachments and provided works, source sections, plans, scripts and reviews | OpenAI (Codex CLI, your ChatGPT subscription) or Anthropic (Claude Code CLI, your claude.ai login with any Claude subscription) | every text call the selection routes to that subscription, live web research included |
 | The same prompts; web research only with the Perplexity search, as planning the queries and choosing among the results | OpenRouter and the model provider it routes to, billed to your API credit | only with an OpenRouter text model |
 | The same prompts, live web research included | Anthropic (Claude Code CLI on your Anthropic API key), billed to your key | only with Claude on the API key (`claude_api`) |
 | The planned search queries and their language filter, never the task's prompt or any source text | Perplexity (Search API), billed to your Perplexity key | only with the web search through Perplexity ([ARCHITECTURE](ARCHITECTURE.md#web-search-through-perplexity)) |
@@ -124,14 +125,14 @@ What never leaves the computer, or never gets in:
 
 ### Keys in the credential store
 
-Every key entered in the Studio (OpenRouter, Google, Anthropic, Perplexity, CORE) is kept across restarts in the
-operating system's credential store (why: D-167):
+Every key entered in the Studio (OpenRouter, Google, Anthropic, Perplexity, CORE, ElevenLabs) is kept across restarts
+in the operating system's credential store (why: D-167):
 
 - `pla studio` opens the store through the `keyring` package (`key_store.Vault`): on Windows the Credential Manager,
   on macOS the login keychain, on Linux the Secret Service. Each key is one entry under the service
-  `podcast-automate` with its kind (`openrouter`, `google`, `anthropic`, `perplexity`, `core`) as the user name,
-  encrypted with your login. You find and delete them there too (Windows: „Anmeldeinformationsverwaltung“ →
-  „Windows-Anmeldeinformationen“ → „Generische Anmeldeinformationen“).
+  `podcast-automate` with its kind (`key_store.KINDS`: `openrouter`, `google`, `anthropic`, `perplexity`, `core`,
+  `elevenlabs`) as the user name, encrypted with your login. You find and delete them there too (Windows:
+  „Anmeldeinformationsverwaltung“ → „Windows-Anmeldeinformationen“ → „Generische Anmeldeinformationen“).
 - At its start the server loads every stored key into memory (`Studio.load_stored_keys`); from there a key reaches a
   worker as before, through its standard input. **Remove key** („Key entfernen“) removes the entry as well.
 - The settings page says where each key comes from: the store, this session only, or an environment variable of the
@@ -256,7 +257,7 @@ else ([Blocked downloads](RESEARCH.md#blocked-downloads-free-copies-and-open-arc
   (`sk-…`, `sess-…`, `pplx-…`, `AIza…`, `Bearer …`, values after `api_key`, `access_token`, `token`, `password` or `secret`): in the live
   trace `runs/<run_id>/model_trace.json` and in the tracebacks of failed stages and workers (`logs.record_failure`:
   `runs/<run_id>/failures/`, `<project>/studio/failures/`). Error messages and diagnostic files shown in the Studio
-  replace each of its stored keys (OpenRouter, Google, Anthropic, Perplexity) with "[key hidden]" („[Key verborgen]“).
+  replace each key the Studio holds, of all six kinds (`Studio.stored_keys`), with "[key hidden]" („[Key verborgen]“).
 - `calls/call_*/diagnostics.json` keeps only sanitised technical diagnostics, no raw error messages, prompts, tool
   outputs or credentials. The one exception is a Codex failure the adapter cannot name (`codex_failed`): its
   `failure.json` and stop message carry Codex's own short reason, redacted by `model_trace.redact` and cut to 300
@@ -266,10 +267,10 @@ else ([Blocked downloads](RESEARCH.md#blocked-downloads-free-copies-and-open-arc
   full prompts or source texts.
 - The rotating log files `.studio/studio.log`, `<project>/studio/worker.log` and `<project>/logs/pla.log` (tracebacks
   included) and the terminal output of every `pla` process pass through `logs.scrub`: the keys the process knows (the
-  Studio's stored keys, a worker's keys, a key typed after `--api-key`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`,
-  `ANTHROPIC_API_KEY`, `PERPLEXITY_API_KEY`; `logs.add_secret`) are
-  replaced whole, then the patterns of `model_trace.redact` apply. The tail of a crashed worker's error output, shown
-  in the Studio under "Technical details" („Technische Details“), passes the same filter.
+  Studio's stored keys, a worker's keys, a key typed after `--api-key`, all through `logs.add_secret`, and the value of
+  every variable in `key_store.SECRET_VARIABLES`) are replaced whole, then the patterns of `model_trace.redact` apply.
+  The tail of a crashed worker's error output, shown in the Studio under "Technical details" („Technische Details“),
+  passes the same filter.
 - Not filtered: a traceback that Python itself prints when a process dies outside its own error handling. A worker's
   stays raw in `<project>/studio/stderr/<job>.log` until a later job removes it once it is an hour old; a relaunched
   Studio's stays in `.studio/relaunch.log`. A credential in a format the patterns don't know is caught only if the
@@ -289,16 +290,31 @@ else ([Blocked downloads](RESEARCH.md#blocked-downloads-free-copies-and-open-arc
 - **Uploads are copies** under names the server creates itself; the original files on your computer stay unchanged
   (storage, limits and formats: [STUDIO](STUDIO.md#attachments-and-provided-works)).
 - **The story agent works in its run folder** (`runs/<run_id>/story/<episode_id>/`, the session's working
-  directory; why: D-181). Its Claude Code session gets the file tools Read, Write, Edit, Glob and Grep, and Bash only
-  for the four command scripts the run writes beside that folder, into `story/<episode_id>.commands/`, which run with
-  `python -P` in their own folder (`story_agent.ALLOWED_TOOLS`; why: D-222); every other tool, web search and web
-  fetch included, is not offered, and it runs with `--permission-mode dontAsk`, no MCP servers
-  (`--strict-mcp-config`), no setting sources, no slash commands and no saved session. Claude Code's own rules decide
-  how far the file tools reach beyond the working directory; the run takes only `draft.json`, `outline.json`,
-  `sources_used.json` and `plan.md` from the folder and checks the draft in code before it counts, with its own
-  context in memory and after verifying the command scripts' checksums. Until 14 November 2026 the scripts and their
-  context lay in the session's folder, so its Write tool plus `python check.py` could run code of its own (see V-80). The run writes
-  the earlier episodes' published text into `earlier/` and, for a revision, the published episode into
+  directory; why: D-181), and its file tools reach nothing else (`story_agent.session_command`; why: D-270):
+  - **Offered:** Read, Write, Edit, Glob, Grep and Bash. Every other tool, web search and web fetch included, is not
+    offered; it runs with `--permission-mode dontAsk`, no MCP servers (`--strict-mcp-config`), no setting sources, no
+    slash commands, no saved session and without Claude Code's auto memory (why: D-254).
+  - **Allowed** (`story_agent.allowed_tools`): `Read(./**)`, which also decides for Glob and Grep, `Edit(./**)`, which
+    decides for every tool that writes, and Bash for exactly the four command scripts, called as
+    `python ../<episode_id>.commands/check.py` and so on. The scripts lie beside the folder and run with `python -P` in
+    their own (why: D-222).
+  - **Denied** on top (`story_agent.session_settings`): writing into the commands folder under any name. A denial
+    outranks every permission.
+  - **Restricted mode.** From Claude Code 2.1.293 on the session also gets `--restricted`, the CLI's own confinement of
+    the file tools to the working directory after links are resolved (`story_agent.restricted_mode`); an older one runs
+    with the rules above alone.
+  - **Checked in code.** The run takes only `draft.json`, `outline.json`, `sources_used.json` and `plan.md` from the
+    folder and checks the draft before it counts, with its own context in memory and after verifying the command
+    scripts' checksums.
+
+  A real session on 23 December 2026 (Claude Code 2.1.330 on Windows, restricted mode) tried 24 steps: the nine it needs
+  worked, and all fifteen it must not take were denied, among them `..`, an absolute path, a link out of the folder and
+  one into the commands, reading, Grep and Glob outside, another Python command, a redirect into a command script, `&&`
+  and `$( )`. Versions before 2.1.330, the rules without restricted mode, and macOS and Linux are not tried. Until that
+  day the file tools were allowed by name alone, which let a session read and write wherever the user can; the scripts'
+  checksums were the only guard. This is a limit on a model's mistakes, not a sandbox against hostile code.
+
+  The run writes the earlier episodes' published text into `earlier/` and, for a revision, the published episode into
   `published.json`. The session needs the claude.ai login (`authentication_required`), except in a run whose text
   provider is `claude_api`: there it runs on the Anthropic key, which reaches it only as `ANTHROPIC_API_KEY` in its
   environment, with the variables that would outrank or redirect the key removed

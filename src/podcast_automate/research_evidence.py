@@ -25,16 +25,28 @@ TYPOGRAPHY = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’
                             "–": "-", "—": "-", "−": "-", "­": ""})
 
 
+LETTER = r"[^\W\d_]"
+
+
 def quotable(text):
     """Text for the verbatim check, with the typography of extraction and quote made equal.
 
     Ligatures (``ﬁnancial``), curly quotes, dash variants, soft hyphens and a hyphenation at a line
-    break (``reces- sion``) come from the PDF, not from the model. The quote still has to appear in
+    break (``reces- sion``) come from the PDF, not from the model. A hyphen beside a digit is a range, a minus or
+    part of a name and stays ("10–20" is not "1020", review 2026-12-23). The quote still has to appear in
     the section as the same run of words; a paraphrase or an ellipsis stays a rejected quote.
     """
     text = unicodedata.normalize("NFKC", text).translate(TYPOGRAPHY)
-    text = re.sub(r"(\w)-\s*(\w)", r"\1\2", text)
+    text = re.sub(rf"({LETTER})-\s*({LETTER})", r"\1\2", text)
     return " ".join(text.split())
+
+
+# A quote shorter than this shows nothing about its section.
+MIN_QUOTE_LETTERS = 3
+# The negating beginning of a word, right before a quote that starts inside that word.
+NEGATED = re.compile(r"(?:^|[^\w])(?:un|in|im|il|ir|non|dis|nicht)-?$", re.IGNORECASE)
+# What stands right before a quote that starts inside a number, or behind a number's minus sign.
+CUT_NUMBER = re.compile(r"\d[.,]?$|(?:^|[\s(\[=<>~:;,|/])-$")
 
 
 def verbatim(excerpt, text):
@@ -44,10 +56,35 @@ def verbatim(excerpt, text):
     that restores them is still the source's wording (Asimov, 2026-09-30: every quote from the scan of
     Max-Neef's Human Scale Development was rejected before review). Other letters, another word order, a
     paraphrase or an ellipsis still fail.
+
+    So does a quote whose cut turns the source around (review 2026-12-23): "effective" out of "ineffective", "5 %" out
+    of "15 %" or "1.5 %", "0.3" out of "−0.3", or fewer than MIN_QUOTE_LETTERS letters or digits, which show nothing. Any other cut inside a
+    word stays allowed: the text layers often lose the space between two words ("loanas"), which was the case in nearly
+    all of the 82 such quotes among 5,375 of four finished runs. None of those is refused now.
     """
+    text, quote = quotable(text), quotable(excerpt)
+    if sum(c.isalnum() for c in quote) < MIN_QUOTE_LETTERS:
+        return False
+
     def squeezed(value):
-        return re.sub(r"(?<=\w)-(?=\w)", "", "".join(quotable(value).split()))
-    return squeezed(excerpt) in squeezed(text)
+        """The letters without spaces and hyphens between letters, each with its place in ``value``."""
+        kept = [(place, c) for place, c in enumerate(value) if not c.isspace()]
+        joined = "".join(c for _, c in kept)
+        hyphens = {m.start() for m in re.finditer(rf"(?<={LETTER})-(?={LETTER})", joined)}
+        kept = [pair for number, pair in enumerate(kept) if number not in hyphens]
+        return "".join(c for _, c in kept), [place for place, _ in kept]
+    letters, places = squeezed(text)
+    sought, _ = squeezed(quote)
+    at = letters.find(sought)
+    while at >= 0:
+        before, after = text[:places[at]], text[places[at + len(sought) - 1] + 1:]
+        turned = (NEGATED.search(before[-12:]) if sought[0].isalpha() else
+                  sought[0].isdigit() and CUT_NUMBER.search(before[-2:]))
+        # After a number, only a digit right behind it: "1845.4" is a year and its footnote mark.
+        if not turned and not (sought[-1].isdigit() and re.match(r"\d", after)):
+            return True
+        at = letters.find(sought, at + 1)
+    return False
 
 PROFILES = {
     "definition": "Original definition, conceptual scope and distinctions; no artificial empirical test.",
@@ -229,7 +266,9 @@ def support_errors(findings, review, context, *, require_contract=True, limitati
         elif row.verdict == "partially_supported" and limitations is not None:
             limitations.append({"finding_id": finding.id, "kind": "partial_support",
                                 "text": f"{finding.id}: nicht vollständig gestützt: {'; '.join(row.unsupported_clauses)} "
-                                        f"({row.reason})"})
+                                        f"({row.reason})",
+                                # The text joins clauses and reason and cannot be split again.
+                                "clauses": list(row.unsupported_clauses)})
     return errors
 
 

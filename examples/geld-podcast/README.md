@@ -26,9 +26,12 @@ third host ([D-179](../../docs/DECISIONS.md)).
    episode. The workspace's third voice speaks only in projects with a third host.
    The voices are a suggestion: „▶ Gesprächsprobe" plays Mara and Leo before anything is recorded (two voices only).
    `voice_profile` and `third_host.voice` in `project.yaml` are Qwen voices, used only by the command line.
-4. Start with a trial: set `trial: true` in `project.yaml` for one episode of at most 20 minutes before the whole
-   series ([Trial project](../../docs/BUSINESS_LOGIC.md#trial-project)). A full series of this length is a large job;
-   see [What it costs](../../README.md#what-it-costs).
+4. Try it small first: a full series of this length is a large job ([What it costs](../../README.md#what-it-costs)).
+   Set up a second project the same way and change three things in its `project.yaml` before its first run: add
+   `trial: true`, set `target_total_minutes: 20`, and keep only the one to three `focus_questions` the test episode
+   should answer. `trial` alone lowers the limits per run, not the 660 planned minutes, and 30 episodes do not fit into
+   a trial's calls ([Trial project](../../docs/BUSINESS_LOGIC.md#trial-project)). For a trial of the application itself,
+   `pla init … --trial` or the Studio's trial checkbox writes such a brief for you.
 
 When the outline comes for approval and differs from `inhaltsverzeichnis.md`, give that file's content as feedback.
 

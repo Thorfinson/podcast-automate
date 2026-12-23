@@ -31,13 +31,18 @@ args = sys.argv[1:]
 if args[:2] == ["auth", "status"]:
     print(json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))
     sys.exit(0)
+if args == ["--version"]:
+    print("2.1.330 (Claude Code)")
+    sys.exit(0)
 assert "-p" in args, args
 assert args[args.index("--tools") + 1] == "Read,Write,Edit,Glob,Grep,Bash", args
+assert "--restricted" in args, args
 allowed = args[args.index("--allowedTools") + 1]
 # The command scripts lie beside the folder (story_agent.commands_folder), named by their path from it.
 named = re.search(r"Bash\(python (\S*)check\.py:\*\)", allowed)
 assert named and named.group(1).startswith("../") and named.group(1).endswith(".commands/"), allowed
-assert "WebSearch" not in allowed and "Bash(*)" not in allowed, allowed
+# No file tool may be offered by its bare name: that allows every path on the disk.
+assert sorted(allowed.split(","))[4:] == ["Edit(./**)", "Read(./**)"], allowed
 prefix = named.group(1)
 assert not os.path.exists("check.py"), "no command script lies in the session's own folder"
 material = json.load(open("material.json", encoding="utf-8"))

@@ -1,7 +1,7 @@
 ---
 title: Agent-Only Writer Plan
 doc_type: plan
-status: active
+status: done
 date: 2026-11-01
 ---
 
@@ -19,7 +19,7 @@ ep_007 of 2026-11-01. The operator listened to it („sehr großartig“), and i
 
 ## Status
 
-**Steps 1 to 5 built and committed on 2026-11-01; in 0.2.0. Open: the verification below.** The record of
+**Done as a plan; only checks on real episodes are open ([Verification](#verification)).** **Steps 1 to 5 built and committed on 2026-11-01; in 0.2.0. Open: the verification below.** The record of
 2026-11-01 follows.
 
 - Step 4 needed no reset. Every current project continues from where it stands:
@@ -104,5 +104,5 @@ ep_007 of 2026-11-01. The operator listened to it („sehr großartig“), and i
 | V-71 | Three hosts written by the agent (Geld verstehen) | done: „Geld verstehen“ season 1 (three hosts, [example project](../../examples/geld-podcast/README.md)) was written by the agent and recorded, 2026-11 ([Money limit](../BUSINESS_LOGIC.md#money-limit)); host_c's share is V-51 |
 | V-72 | An English episode written by the agent (Ontologies v2) | open |
 | V-73 | An API-key session: its cost in the run's money and receipts | open |
-| V-80 | The next real story-agent episode (D-222): Claude Code allows `Bash(python ../<ep>.commands/check.py:*)`, outside the working folder, in `dontAsk` mode, and the agent runs `check.py`; if it is refused, the run's own checks still judge the draft | open |
+| V-80 | The next real story-agent episode (D-222): Claude Code allows `Bash(python ../<ep>.commands/check.py:*)`, outside the working folder, in `dontAsk` mode, and the agent runs `check.py`; if it is refused, the run's own checks still judge the draft | done 2026-12-23: one live session with Claude Code 2.1.330 on Windows ran every allowed command and was refused every forbidden step, 24 of 24 (D-270). Older versions, macOS and Linux were not tried |
 | V-82 | The prompts changed on 2026-11-14 (`story_critique.v3-length-material`, `script_review.v18-source-limit`, `foundation_review_basis` v6) on a real episode, by hand with `evals/research_lean` | open |

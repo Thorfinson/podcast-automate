@@ -134,6 +134,9 @@ class CodexTests(unittest.TestCase):
             self.adapter.structured(prompt, TextProbeOutput, self.root / "no search",
                                     prompt_version="test", search=True)
         self.assertEqual(error.exception.code, "search_not_observed")
+        # The model worked: without the receipt a resume took the call for one that never ran and gave it back.
+        receipt = json.loads((self.root / "no search/failure.json").read_text(encoding="utf-8"))
+        self.assertEqual(receipt["code"], "search_not_observed")
         with patch.dict(os.environ, {"PLA_TEST_MODE": "search"}):
             _, metadata = self.adapter.structured(prompt, TextProbeOutput, self.root / "search",
                                                   prompt_version="test", search=True)

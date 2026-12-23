@@ -35,7 +35,9 @@ from .provider_pool import AdapterPool
 from .research_models import SourceIndex, is_idea
 from .research_patches import MAX_REJECTIONS, corrected_call
 from .runner import manifest_path
+from .script_artifacts import run_sources
 from .script_models import EpisodePlan
+from .sources import cited_documents, stated_title
 from .storage import (atomic_text, digest, file_hash, file_lock, inside, load_project, read_optional_json, read_yaml,
                       write_json)
 
@@ -231,7 +233,7 @@ def run_evidence(work):
     dossier = inputs.get("dossier") or {}
     refs = {f["id"]: [e["reference"] for e in f.get("evidence", [])] for f in dossier.get("findings", [])}
     works = {a["source_id"]: a["work_id"] for a in dossier.get("source_assessments", []) if a.get("work_id")}
-    documents = {source.id: source for source in SourceIndex.model_validate(inputs["sources"]).sources}
+    documents = {source.id: source for source in run_sources(work, inputs).sources}
     # A revision carries the supplements of the runs it revises, oldest first, as its material did
     # (script_pipeline.carried_runs; review 2026-11-14), so their sources are this run's evidence too.
     from .script_pipeline import carried_runs
@@ -271,8 +273,20 @@ def public_url(source):
 
 
 def title_key(title):
-    """A title as two copies of one work share it: without punctuation, spacing or case."""
-    return re.sub(r"\W+", " ", title).strip().casefold()
+    """A title as two copies of one work share it: without punctuation, spacing or case. Empty for what is no title
+    („untitled“, a file name), which two different works share by chance."""
+    return re.sub(r"\W+", " ", title).strip().casefold() if stated_title(title) else ""
+
+
+def named_sources(root, script, refs, documents):
+    """``documents`` with those the script cites named as a listener should see them (sources.cited_documents): the
+    stored title, author or date of an older import can be a file name, a user name or the day of a scan. The kit is
+    made anew with it; a published kit stays as it is until then."""
+    references = [ref for segment in script.segments
+                  for ref in [*segment.source_refs, *(r for finding in segment.knowledge_refs for r in refs.get(finding, []))]]
+    cited = [documents[source_id] for source_id in dict.fromkeys(ref.split("#")[0] for ref in references)
+             if source_id in documents]
+    return {**documents, **{source.id: source for source in cited_documents(root, cited)}}
 
 
 def episode_sources(script, refs, documents, works):
@@ -298,7 +312,7 @@ def episode_sources(script, refs, documents, works):
             if is_idea(source):
                 row = omitted.setdefault(source_id, {"source_id": source_id, "reason": "idea_source", "finding_ids": []})
             else:
-                identity = works.get(source_id) or title_key(source.title)
+                identity = works.get(source_id) or title_key(source.title) or source_id
                 row = identities.get(identity)
                 if row is None:
                     year = YEAR.search(source.published_date or "")
@@ -474,7 +488,7 @@ def build_publish_kit(root, episode, *, api_key=None, fresh=False):
     with file_lock(root / "episodes" / episode / ".publish_kit.lock"):
         recording = current_recording(root, episode, script, script_hash)
         refs, documents, works, research_run = run_evidence(work)
-        sources, omitted, unresolved = episode_sources(script, refs, documents, works)
+        sources, omitted, unresolved = episode_sources(script, refs, named_sources(root, script, refs, documents), works)
         chapters = chapter_marks(script, recording)
         descriptions, reused = episode_descriptions(root, config, manifest, script, entry, script_hash,
                                                     api_key=api_key, fresh=fresh)
@@ -559,7 +573,7 @@ def podcast_sources(per_episode):
     for episode, rows, works in per_episode:
         for row in rows:
             keys = [("work", works[source_id]) for source_id in row["source_ids"] if works.get(source_id)]
-            keys.append(("title", title_key(row["title"])))
+            keys.append(("title", title_key(row["title"])) if title_key(row["title"]) else ("source", row["source_ids"][0]))
             target = next((known[key] for key in keys if key in known), None)
             if target is None:
                 target = {"source_ids": [], "title": row["title"], "authors": row["authors"], "year": row["year"],
@@ -666,6 +680,7 @@ def build_podcast_kit(root, *, api_key=None, fresh=False):
             if item["work"] not in evidence:
                 evidence[item["work"]] = run_evidence(item["work"])
             refs, documents, works, _ = evidence[item["work"]]
+            documents = named_sources(root, item["script"], refs, documents)
             rows, left_out, missing = episode_sources(item["script"], refs, documents, works)
             per_episode.append((item["episode_id"], rows, works))
             omitted.extend({"episode_id": item["episode_id"], **row} for row in left_out)

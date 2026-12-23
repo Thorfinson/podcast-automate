@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from podcast_automate.errors import AppError
 from podcast_automate.models import ResearchLimits, RunManifest, StageRecord
@@ -48,6 +49,18 @@ class ScriptBudgetTests(unittest.TestCase):
         self.assertEqual(projection["breakdown"], {"story": 2, "review": 2})
         self.assertEqual((projection["used"], projection["remaining"], projection["shortfall"]), (5, 15, 0))
         self.assertTrue(projection["feasible"])
+
+    def test_the_money_view_counts_each_open_episodes_session_apart_from_the_calls(self):
+        """2026-12-23 review: the story agent's session, some 20 USD, was priced as one ordinary call."""
+        with patch("podcast_automate.script_budget.money_view", return_value=None) as money:
+            projection = budget_projection(self.work, self.manifest, ResearchLimits(model_calls=20), self.entries,
+                                           series_review=True)
+            self.assertEqual(money.call_args.args[4:], (projection["expected_remaining_calls"] - 2, 2))
+            draft = self.work / "drafts/ep_001.json"
+            write_json(draft, {"episode_id": "ep_001"})
+            write_json(draft.with_suffix(".checkpoint.json"), {"sha256": file_hash(draft)})
+            budget_projection(self.work, self.manifest, ResearchLimits(model_calls=20), self.entries, series_review=True)
+            self.assertEqual(money.call_args.args[5], 1, "a written episode needs no session")
 
     def test_insufficient_allowance_blocks_with_a_concrete_message_and_saved_projection(self):
         write_json(self.work / "budget.json", {"model_calls": 12, "search_rounds": 0})

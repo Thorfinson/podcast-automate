@@ -2,13 +2,14 @@
 title: Audio
 doc_type: business-logic
 status: current
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-23
 covers:
   - src/podcast_automate/audio.py
   - src/podcast_automate/speech.py
   - src/podcast_automate/google_speech.py
   - src/podcast_automate/elevenlabs_speech.py
   - src/podcast_automate/parallel_speech.py
+  - src/podcast_automate/speech_takes.py
   - src/podcast_automate/music.py
   - src/podcast_automate/episode_audio.py
   - src/podcast_automate/expression.py
@@ -108,7 +109,13 @@ Missing or damaged files, empty output, conspicuous silence, level errors and an
 targeted check and a limited number of repair attempts. An error that persists is reported with the segment id and
 blocks the affected final export:
 
-- For Gemini, every take passes the [plausibility check](#plausibility-check-of-gemini-takes).
+- Every take of an API route passes the [plausibility check](#plausibility-check-of-api-takes).
+- **A passage the provider answers without audio** (it refuses the content, or answers with words) is asked for once
+  more. Twice without audio stops the run with `speech_refused`, which names the segments and what the provider said;
+  resuming only meets the same passage, so the way on is another wording or
+  [spoken form](#per-segment-spoken-form) and a new recording, which takes every finished passage from the cache.
+- An error about one passage (`invalid_speech`, `invalid_audio`, `speech_refused`, a rejected request) opens with its
+  segments; every error of a speech route carries them in `details.segment_ids` (`speech_takes.in_passage`).
 - A segment file that is missing or silent, or whose hash, voice or text does not match the job, stops the run with
   `invalid_audio`; a missing or silent one is named by its segment id.
 - A failed loudness measurement stops with `loudness_failed`.
@@ -145,8 +152,12 @@ after the last word (`music.py`, `audio.assemble`; why: D-189). `<project>/studi
   recorded. A project without music records and hashes as before.
 - A recording made before the music came is not current any more ("changed: music" („geändert: Musik“)). Since the music is mixed in
   the montage only, recording such an episode again takes every take from the cache: a new approval, no new speech.
-- **Montage-only re-recordings** (why: D-231). When only the music, the tempo or the AI marking differ, the new
-  recording speaks the expression tags the latest recording spoke, so nothing is spoken again. The expression switch
+- **Montage-only re-recordings** (why: D-231). When only the music, the tempo or the AI marking differ, the bulk
+  approval „Mit Musik neu zusammensetzen“ (`run_episode_audio(keep_recorded_tags=True)`, stored in the run's
+  `inputs.json` for a resume) speaks the expression tags the latest recording spoke, so nothing is spoken again. An
+  approval on the episode's own card covers the reading shown there, so since 2026-12-23 it speaks that reading, and
+  where the tags were placed again since the last recording, the passages they changed are spoken anew. Without a
+  reading both speak the recorded tags. The expression switch
   must be the same as at that recording; one turned on or off makes it a new recording. A recording whose MP3
   lacks the AI marking (`audio_report.json` without `ai_marking_embedded: true`) counts as outdated with the reason
   `ai_marking` („KI-Kennzeichnung“) and is offered in the same card as the music-only ones, assembled again from the
@@ -217,7 +228,7 @@ characters of script text and 20 segments (`MAX_PASSAGE_CHARACTERS`, `MAX_PASSAG
   differs, the voices, styles and speaker names of the hosts who speak in it, the model, the language and the
   adapter version (`google_speech.GOOGLE_SPEECH_VERSION`). A run binds `google_speech.py` (`worker_sha256`) and the
   passage rule (`passages`) in its inputs. The cache lies in `cache/audio/google/`.
-- The [plausibility check](#plausibility-check-of-gemini-takes) judges a passage as a whole; a failure names its
+- The [plausibility check](#plausibility-check-of-api-takes) judges a passage as a whole; a failure names its
   first and last segment.
 - A passage holds at most two hosts (`MAX_PASSAGE_SPEAKERS`), since Google's speech takes at most two speakers per
   request. Only a script of [three hosts](#three-hosts) has more: its scenes are first cut where a third host would
@@ -254,9 +265,10 @@ characters of script text and 20 segments (`MAX_PASSAGE_CHARACTERS`, `MAX_PASSAG
 - A 429 waits Google's `retryDelay` (else 5, 10, 20, 40, 60 seconds), shared by every recording of the workspace,
   up to eight times (`google_speech.RATE_LIMIT_RETRIES`); a per-day quota (`quotaId` with `PerDay`) does not wait
   and stops at once with `google_quota` (status `waiting_for_quota`). 500, 502, 503, 504, a cut transfer and a reset
-  connection are requested twice more; a lasting connection error stops with `google_connection`.
-- A passage of 20 turns hides a single skipped turn better from the plausibility check than a segment does; the
-  listening review stays the acceptance.
+  connection are requested twice more; a lasting connection error stops with `google_connection`. A transfer counts
+  as cut when less arrives than the answer's `Content-Length` declares (`speech_takes.whole_answer`).
+- A passage of 20 turns hides a single skipped turn better from the plausibility check than a segment does, and Google
+  returns no times per turn; the listening review stays the acceptance.
 
 ## ElevenLabs
 
@@ -302,7 +314,9 @@ choice](#a-projects-own-speech-choice)), and store the **ElevenLabs key** („El
   (`elevenlabs_speech.passage_turns`): each tag becomes its square-bracket counterpart (`<sigh>` → `[sighs]`,
   `<short pause>` → `[short pause]`, `<breath>` → `[inhales]`), a listener reaction `|mhm|` a short turn of the other
   host („Mhm.“), and each role's style ([Style and roles](#style-and-roles)) a leading tag of its first turn in a
-  passage. A reading of its own in ElevenLabs' larger tag vocabulary is not built yet.
+  passage. Square brackets of the script itself („[sic]“, „[der Autor]“) are sent as round ones and „[…]“ as an
+  ellipsis, because ElevenLabs performs what stands in square brackets; the cache key keeps the script's own text. A
+  reading of its own in ElevenLabs' larger tag vocabulary is not built yet.
 - Styles, "Swap roles from episode to episode" and the calm delivery ("unhurried" („ohne Eile“)) apply as on Google's route; the
   conversation sample is Google's only.
 
@@ -434,8 +448,10 @@ The check in `expression.py` keeps the layer strict:
   there without a correction call, and a segment left without a tag drops out of the layer
   (`expression.without_opening_pause`, prompt version `audio_expression.v2`).
 - A deviating answer goes back with the objection twice (`research_patches.MAX_REJECTIONS`). If it stays invalid,
-  the episode is recorded without tags, with the reason in `expression.json`. Expression is a finish and never stops
-  a recording.
+  the episode is recorded without tags, with the reason in `expression.json`. Expression is a finish, so an answer
+  never stops a recording. An unreachable text model does (a used-up quota, a missing login): only where the recording
+  has to place the tags itself, before any speech is paid for, and a resume places them. Recording without them
+  instead would pay for every passage twice once the tags are wanted.
 
 ### Tags are part of reading the script
 
@@ -468,7 +484,7 @@ as a short turn of the other host, [ElevenLabs](#elevenlabs)): the expression st
 language's list (`expression.BACKCHANNELS`: for example `|mhm|`, `|right|`, `|aha|`), at most one reaction between
 pipes inside a segment of at least 30 words (`expression.MIN_BACKCHANNEL_WORDS`), never at its start or end, and per
 episode at most a quarter of its segments, at least two, counted apart from the tags
-(`prompts/audio_expression_backchannels.txt`, prompt version `audio_expression.v3-backchannels`). Gemini speaks the
+(`prompts/audio_expression_backchannels.txt`, prompt version `audio_expression.v4-pauses`). Gemini speaks the
 reaction in the other voice. The check removes nothing silently: without tags and reactions the text must be word for
 word the spoken one. A reading placed with reactions says so in `expression.json` (`"backchannels": true`) and is
 used only for a Google or ElevenLabs recording, a reading without them only for the other routes. The approval card and the
@@ -505,23 +521,35 @@ is recorded with three voices on every route:
   2026-10-21), and its passage rule stays as it is. Qwen and OpenRouter record segment by segment and need no
   change.
 - The approval card names the third host's voice beside the two others, as the approval is bound to all of them.
+- An episode is recorded with the hosts it was written for (`host_roles` in its script run's inputs, not today's
+  brief). One written before the third host joined keeps two voices, needs no third one and stays current; one with
+  three hosts in a project that has two again stops with `third_host_missing`. (why: D-288)
 - The conversation sample ("▶ Conversation sample") stays a sample of the two hosts.
 
 ## Take checks, pauses and loudness
 
-### Plausibility check of Gemini takes
+### Plausibility check of API takes
 
-Every Gemini take passes a plausibility check (`speech.take_defect`) (why: D-095):
+Every take of the Google, OpenRouter and ElevenLabs routes passes a plausibility check (`speech.take_defect`) (why:
+D-095):
 
 - A take without audible speech fails.
 - Every silence over 2.5 seconds (`speech.HEALTH_SILENCE_SECONDS`) needs a pause tag in the spoken text.
-- From 80 spoken characters on (`speech.HEALTH_MIN_CHARACTERS`; expression tags do not count), the speaking rate
-  must lie between 8 and 25 characters per second (`speech.HEALTH_RATE`), measured from the first to the last
-  audible sound without pauses over one second.
+- From 80 spoken characters on (`speech_takes.HEALTH_MIN_CHARACTERS`; expression tags do not count), the speaking rate
+  must lie between 8 and 25 characters per second (`speech_takes.HEALTH_RATE`), measured from the first to the last
+  audible sound without pauses over one second. The lower bound counts a digit as eight characters
+  (`SPOKEN_CHARACTERS_PER_DIGIT`), because numbers are written short and spoken long: a turn that only lists years came
+  at 5.8 written characters per second and is normal speech.
+- **ElevenLabs, turn by turn** (`speech_takes.turn_defect`, since 2026-12-23): ElevenLabs returns the time of every
+  turn, so a new take is also checked per turn of 80 characters or more, with the same bounds, and for a missing turn;
+  a whole passage can lose a third of its text before its own rate shows it. All 10,534 such turns in the user's four
+  ElevenLabs projects lie between 10.0 and 20.8 characters per second with their digits counted as spoken. A take
+  cached earlier is checked as a whole only and is never dropped or bought again for a turn.
 - Silence means 20 ms windows whose peak stays under -45 dBFS (`audio.SILENCE_WINDOW_SECONDS`,
   `audio.SILENCE_LEVEL`).
 
-A failed take is requested once more. If the second one fails too, the recording stops with `invalid_speech` and
+A failed take is requested once more (`speech_takes.checked_take`: at most two answers per passage and run). If the
+second one fails too, the recording stops with `invalid_speech` and
 names the segment id; finished segments stay stored, and resuming records this segment again. A cached take that
 fails the check is discarded and recorded again, never reused. Qwen takes do not go through this check.
 
@@ -616,7 +644,15 @@ The replacement is case-exact and works on whole words.
 On the reading page, every spoken passage of a published episode with audio has its own **Spoken form** („Sprechform“) (spoken
 form). The field starts with the text the table produces for this segment; saving it unchanged creates no override,
 and the table keeps applying. A different text applies only to this segment and takes precedence over the table.
-The overrides are stored under `spoken_overrides` in `episodes/<episode>/audio_review.yaml`.
+The overrides are stored under `spoken_overrides` in `episodes/<episode>/audio_review.yaml`, each with the segment's
+script text it was made for under `spoken_override_texts` (`spoken_forms.with_override`).
+
+- **A form is spoken only for that text** (since 2026-12-23). A revision keeps segment ids; a form made for the old
+  sentence is then stale: the recording speaks the revised sentence (with the table), and the reading page and the
+  approval card name the form until somebody sets it again or removes it. The finished recording lists it under
+  `stale_spoken_overrides`. Before, the old form was spoken in place of the revised sentence.
+- A form stored without its text (before 2026-12-23) fits while the audio decision names the current script, else it
+  is stale; the next recording stores the text with it (`spoken_forms.fitting_overrides`, `bound_overrides`).
 
 ### Back-transcription
 
@@ -657,6 +693,8 @@ plan's limit of requests at a time; a larger plan can raise the constant) (why: 
 Beyond the plan's limit more recordings deliver less, because a 429 pauses all of them together: ten at once made 3.8
 takes a minute on 2026-11-06, three at once 7 to 8.8.
 
+Recordings that an earlier Studio left running count in every limit until they end (`Studio.note_earlier_workers`).
+
 ### Rate limits and transient errors
 
 - When the provider reports a request limit (HTTP 429), all running recordings wait together, also across projects
@@ -681,6 +719,9 @@ takes a minute on 2026-11-06, three at once 7 to 8.8.
   key of the project's route (Google or OpenRouter) is present; after a restart, an episode otherwise shows "waiting for the Google key" („wartet auf den Google-Key“) or "waiting for the OpenRouter key" („wartet auf den OpenRouter-Key“).
 - Before starting, the scheduler checks script, reading view, voices and expression again; if something has
   changed, the episode stays in the queue with the reason.
+- An approval binds the brief without its operational fields but with Qwen's sound fields (`storage.approval_hash`,
+  checked by `storage.approves_brief`), so limits saved on the settings page meanwhile do not refuse it. An approval
+  queued before 2026-12-23 holds the whole hash and still counts; the Studio rebinds it at its start.
 - A queued row holds its episode's approval: **Remove** („Entfernen“) on a row or on the episode's card, and **Remove all** („Alle entfernen“) (asked first), drop it, and the episode has to be approved again.
 - **Hold the queue** („Warteschlange anhalten“) keeps every row and its approval, and nothing starts from it until
   **Resume the queue** („Warteschlange fortsetzen“); a new approval joins it instead of starting, even with a place
@@ -752,6 +793,21 @@ An episode recorded in parts before 2026-10-04 has the first five files once per
 on; the other four cover all parts. The run also writes `reports/<episode>_audio.json`,
 `episodes/<episode>/audio_latest.json` (status `awaiting_listening_review`, pronunciation report, spoken-form
 overrides, chapters, and `parts` with the one MP3) and `pronunciation.json` in the run folder.
+
+### What speech was billed
+
+A recording through an API counts every answer the provider gave, since each is billed: also one the
+[plausibility check](#plausibility-check-of-api-takes) refused, one without audio and one cut on the way. The rows lie
+in `runs/<run_id>/synthesis/<chapter>/speech_usage.json` and are written at once, so a stopped and resumed recording
+keeps them (`speech_takes.SpeechUsage`). `audio_latest.json` and `reports/<episode>_audio.json` hold:
+
+- `speech_usage`: `requests`, `refused` (part of the requests, not kept), `characters` sent, `seconds` of audio and
+  `credits` (ElevenLabs' `character-cost`; null on the Gemini routes, which name no price). A recording assembled from
+  the cache has 0 requests. A recording made before 2026-12-23 has no `speech_usage`.
+- `takes_credits`: what the takes in the recording cost when they were made, from their cache records; the Studio reads
+  it for older ElevenLabs recordings too (`speech_takes.recording_view`).
+
+Voice samples are not counted, and no money limit covers speech.
 
 The export never publishes anything (see [Source rights and privacy](SECURITY.md#source-rights-and-privacy)). The
 technical reports do not claim a passed listening review: pronunciation, naturalness and voice consistency are

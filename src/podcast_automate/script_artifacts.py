@@ -4,15 +4,18 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
+from functools import lru_cache
 
 from .content_text import text as wording, transparency_lines
 from .errors import AppError
 from .models import EpisodeScript, host_labels
 from .cast import POLISH_VERSION, host_roles
 from .research_gap_probe import statuses
+from .research_models import SourceIndex
 from .script_advisories import advisories, established_terms
 from .script_models import KnowledgeModel
-from .storage import atomic_text, file_hash, outlast_sharing_violation, read_yaml, write_json, write_yaml
+from .sources import cited_documents
+from .storage import atomic_text, file_hash, inside, outlast_sharing_violation, read_text, read_yaml, write_json, write_yaml
 from .teaching import TEACHING_VERSION
 
 
@@ -31,14 +34,70 @@ def script_metrics(script: EpisodeScript, rate: float = SPOKEN_WORDS_PER_MINUTE)
                               "not measured audio"}
 
 
+# The keys scripting.run_inputs writes last into a script run's inputs.json, in this order, and how much of the file's
+# end holds them (late_input).
+LATE_INPUTS = ("series_review_version", "speaking_rate", "episode_minutes")
+INPUTS_TAIL = 8192
+
+
+@lru_cache(maxsize=512)
+def _late_inputs(path: str, modified: int, size: int) -> dict | None:
+    """The LATE_INPUTS in the file as it was at ``modified``, read from its last lines; None where these lines are not
+    the end of an inputs.json as run_inputs and storage.write_json write it, and the whole file has to be read."""
+    with open(path, "rb") as stream:
+        stream.seek(max(0, size - INPUTS_TAIL))
+        lines = stream.read().decode("utf-8", errors="replace").splitlines()
+    if not lines or lines.pop() != "}":
+        return None
+    found = {}
+    # Written with an indent of two, only a key of the object itself starts a line this way, whatever a text holds.
+    while lines and (match := re.fullmatch(r'  "(\w+)": (.*?),?', lines.pop())):
+        if match[1] not in LATE_INPUTS:
+            break
+        found[match[1]] = json.loads(match[2])
+        if match[1] == LATE_INPUTS[0]:
+            # Everything before it is another key, so what was not met is not there.
+            return found
+    return None
+
+
+def late_input(work, name):
+    """One of the LATE_INPUTS of the script run in ``work``, or None. A finished run's inputs.json holds up to 112 MB of
+    sources; the Studio's first overview read one per published episode, 16 seconds of it (2026-12-23 review)."""
+    path = work / "inputs.json"
+    try:
+        state = path.stat()
+        found = _late_inputs(str(path), state.st_mtime_ns, state.st_size)
+        return (found if found is not None else json.loads(read_text(path))).get(name)
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def run_rate(work) -> float:
     """The words a minute a script run's lengths and estimates use: its inputs' ``speaking_rate`` (a run started since
     2026-11-01), else SPOKEN_WORDS_PER_MINUTE, which every earlier run was written and checked against."""
-    try:
-        rate = json.loads((work / "inputs.json").read_text(encoding="utf-8")).get("speaking_rate")
-    except (OSError, ValueError, AttributeError):
-        rate = None
+    rate = late_input(work, "speaking_rate")
     return rate if isinstance(rate, (int, float)) and not isinstance(rate, bool) and rate > 0 else SPOKEN_WORDS_PER_MINUTE
+
+
+def titled_sources(sources: SourceIndex, titles: dict) -> SourceIndex:
+    """``sources`` with the titles, authors and dates a run froze in its inputs (``source_titles``, by source id)."""
+    if not titles:
+        return sources
+    return sources.model_copy(update={"sources": [
+        source.model_copy(update=titles[source.id]) if source.id in titles else source for source in sources.sources]})
+
+
+def run_sources(work, inputs: dict) -> SourceIndex:
+    """The sources a script run started with, from its ``inputs`` (inputs.json). A run started since 2026-12-23 names the
+    research run's own source index by path and checksum (scripting.run_inputs); an earlier one holds a copy."""
+    if "sources" in inputs:
+        return SourceIndex.model_validate(inputs["sources"])
+    path = inside(work.parents[1], inputs["sources_file"]["path"])
+    if not path.is_file() or file_hash(path) != inputs["sources_file"]["sha256"]:
+        raise AppError("Das Quellenverzeichnis der Recherche, mit dem dieser Skriptlauf arbeitete, fehlt oder wurde "
+                       "geändert.", code="invalid_research", status="blocked")
+    return titled_sources(SourceIndex.model_validate_json(read_text(path)), inputs.get("source_titles") or {})
 
 
 def episode_continuity(work, entry):
@@ -58,13 +117,16 @@ def story_report(folder):
         except (OSError, ValueError):
             return default
     session = read(folder / "session.json", {})
+    # The best-rated draft the run took instead of the session's last one (story_agent.accepted_draft).
+    taken = read(folder / "accepted_draft.json", {})
     critiques = [read(path, {}) for path in sorted((folder / "requests").glob("critique_*.answer.json"))]
     return {"critiques": [{key: value["score"] for key, value in answer["scores"].items()}
                           for answer in critiques if "scores" in answer],
             "corpus_sections": [row.get("reference") for row in read(folder / "sources_used.json", [])],
             "chapters_replanned": (folder / "outline.json").is_file(),
             "num_turns": session.get("num_turns"), "duration_ms": session.get("duration_ms"),
-            "reported_cost_usd": session.get("total_cost_usd")}
+            "reported_cost_usd": session.get("total_cost_usd"),
+            **({"draft_of_critique": taken["critique"]} if taken.get("critique") else {})}
 
 
 def retained_episode_reports(root, previous, current):
@@ -108,7 +170,8 @@ def render_script(script, labels):
         lines.extend([f"## {chapter.title}", ""])
         for segment in script.segments:
             if segment.chapter_id == chapter.chapter_id:
-                lines.extend([f"**{labels[segment.speaker_id]}:** {segment.text}", ""])
+                # An older episode may speak a third host the brief no longer has.
+                lines.extend([f"**{labels.get(segment.speaker_id, segment.speaker_id)}:** {segment.text}", ""])
     return "\n".join(lines)
 
 
@@ -123,6 +186,14 @@ def render_series_outline(plan, entries, *, language):
     return "\n".join(overview)
 
 
+def episode_source_ids(script, entry, dossier) -> list[str]:
+    """The sources an episode's show notes list: those its core and supporting findings rest on, which a plan without
+    supporting ones lists as before, and those of the corpus sections a story agent's segments cite (D-182)."""
+    listed = {*entry.finding_ids, *entry.supporting_finding_ids}
+    return sorted({e.reference.split("#")[0] for f in dossier.findings if f.id in listed for e in f.evidence} |
+                  {ref.split("#")[0] for segment in script.segments for ref in segment.source_refs})
+
+
 def render_show_notes(script, entry, dossier, source_map, *, research_id, run_id, language):
     """The script run's show_notes.md: chapters, open deep dives and the sources of the episode's findings, in the
     podcast's language (D-153), ending with the transparency note (D-154)."""
@@ -130,16 +201,11 @@ def render_show_notes(script, entry, dossier, source_map, *, research_id, run_id
              f"## {wording(language, 'notes_chapters')}", "", *[f"- {c.title}" for c in script.chapters], "",
              f"## {wording(language, 'notes_limits')}", "", *[f"- {q}" for q in entry.deferred_questions], "",
              f"## {wording(language, 'notes_sources')}", ""]
-    # The supporting findings an episode may cite are its sources too; a plan without them lists as before.
-    listed_findings = {*entry.finding_ids, *entry.supporting_finding_ids}
-    used = {e.reference.split("#")[0] for f in dossier.findings if f.id in listed_findings for e in f.evidence}
-    # The corpus sections a story agent's segments cite are sources the episode tells from (D-182).
-    used |= {ref.split("#")[0] for segment in script.segments for ref in segment.source_refs}
     # Two URLs of the same work are one source for a listener; the assessment's work_id
     # says which those are, and a normalised title covers the sources without one.
     works = {a.source_id: a.work_id for a in dossier.source_assessments if a.work_id}
     listed = set()
-    for source_id in sorted(used):
+    for source_id in episode_source_ids(script, entry, dossier):
         source = source_map.get(source_id)
         if source is None:
             # Only a cited corpus section could name a source outside the run's index, and ScriptRun.script_errors
@@ -213,9 +279,12 @@ def publish_scripts(root, work, *, plan, entries, dossier, sources, config,
     outputs.append(root / "research/series_outline.md")
     # A cited corpus section may come from the research's starting library (story_agent.corpus_documents, 2026-11-08).
     from .story_agent import corpus_documents
-    source_map = {s.id: s for s in corpus_documents(root, research_id, sources.sources)}
+    documents = {s.id: s for s in corpus_documents(root, research_id, sources.sources)}
     for entry in entries:
         script = EpisodeScript.model_validate_json((work / "reviewed" / f"{entry.episode_id}.json").read_text(encoding="utf-8"))
+        # Named as a reader should see them, also for a source an earlier parser stored (sources.cited_documents).
+        source_map = {s.id: s for s in cited_documents(root, [
+            documents[key] for key in episode_source_ids(script, entry, dossier) if key in documents])}
         folder = root / "episodes" / entry.episode_id
         write_yaml(folder / "episode_plan.yaml", entry.model_dump())
         write_yaml(folder / "script.yaml", script.model_dump())

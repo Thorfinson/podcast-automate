@@ -79,6 +79,61 @@ def applied(text: str, table: SpokenForms) -> dict[str, int]:
     return counts
 
 
+def fitting_overrides(decision, script, script_hash=None):
+    """The per-segment spoken forms of an episode's audio decision (audio_review.yaml), as ``(fitting, stale)``.
+
+    ``spoken_overrides`` maps a segment to the form set by hand, ``spoken_override_texts`` to the segment's script text
+    it was set for. A revision keeps segment ids, so until 2026-12-23 a form set for the old sentence was spoken in
+    place of the revised one. A form fits only the text it was made for; ``stale`` holds every other as
+    ``{"spoken", "text"}`` for a person to check, and it is not spoken. A form stored without its text (before
+    2026-12-23) fits while the decision names no other script than ``script_hash`` for this episode; else its text is
+    unknown (None)."""
+    decision = decision if isinstance(decision, dict) else {}
+    texts = decision.get("spoken_override_texts")
+    texts = texts if isinstance(texts, dict) else {}
+    decided = (decision.get("scripts") or {}).get(script.episode_id)
+    same_script = script_hash is None or decided is None or decided == script_hash
+    current = {segment.segment_id: segment.text for segment in script.segments}
+    fitting, stale = {}, {}
+    for key, spoken in (decision.get("spoken_overrides") or {}).items():
+        if not isinstance(key, str) or not isinstance(spoken, str) or not spoken.strip():
+            continue
+        if texts[key] == current.get(key) if key in texts else same_script:
+            fitting[key] = spoken
+        else:
+            stale[key] = {"spoken": spoken, "text": texts.get(key) or None}
+    return fitting, stale
+
+
+def with_override(decision, segment, spoken, table):
+    """``decision`` with ``spoken`` as the form of ``segment``, bound to the segment's text of today, or without a form
+    for it when ``spoken`` is empty or what the table says anyway: storing that would freeze the segment against later
+    table changes without changing what is heard today."""
+    overrides = dict(decision.get("spoken_overrides") or {})
+    texts = dict(decision.get("spoken_override_texts") or {})
+    spoken = spoken.strip()
+    if spoken and spoken != apply(segment.text, table):
+        overrides[segment.segment_id], texts[segment.segment_id] = spoken, segment.text
+    else:
+        overrides.pop(segment.segment_id, None)
+        texts.pop(segment.segment_id, None)
+    return {**decision, "spoken_overrides": overrides, "spoken_override_texts": texts}
+
+
+def bound_overrides(decision, script, script_hash=None):
+    """The override keys of ``decision`` with a text for every form, for a decision about to name another script: a
+    form without one gets its segment's text while it fits, else an empty text, which no segment has. Empty where the
+    decision holds no forms."""
+    if not decision.get("spoken_overrides"):
+        return {key: decision[key] for key in ("spoken_overrides", "spoken_override_texts") if key in decision}
+    fitting, _ = fitting_overrides(decision, script, script_hash)
+    current = {segment.segment_id: segment.text for segment in script.segments}
+    texts = dict(decision.get("spoken_override_texts") or {})
+    for key in decision["spoken_overrides"]:
+        texts.setdefault(key, current.get(key, "") if key in fitting else "")
+    return {"spoken_overrides": decision["spoken_overrides"], "spoken_override_texts": texts}
+
+
 def spoken_text(segment, table, overrides=None) -> str:
     """An explicit per-segment override always wins over the table."""
     override = (overrides or {}).get(segment.segment_id)

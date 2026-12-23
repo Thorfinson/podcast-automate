@@ -1,5 +1,6 @@
 """The research step neither dead-ends nor hangs: accepted gaps, re-asked receipts, refunds, stalls, isolation."""
 import contextlib
+import copy
 import http.client
 import io
 import json
@@ -24,6 +25,7 @@ from podcast_automate.codex import CodexAdapter
 from podcast_automate.errors import AppError
 from podcast_automate.models import ResearchLimits, RunManifest, RuntimeSettings, TextProbeOutput, TopicBrief, now
 from podcast_automate.provider_pool import AdapterPool
+from podcast_automate.question_dependencies import revalidate
 from podcast_automate.question_research import QuestionResearch
 from podcast_automate.research import reconcile_budget, reserve_call
 from podcast_automate.research_ledger import load_index, read_value, save_value
@@ -128,7 +130,7 @@ class RetryRequestTests(WorkflowCase):
         self.assertEqual((row["status"], row["outcome"], row["no_progress"], row["fallbacks"], row["retries"]),
                          ("researching", None, 0, 0, 1))
         self.assertEqual(row["step"], used_steps, "the saved step folders stay valid")
-        self.assertEqual((row["extra_steps"], row["extra_web_attempts"]),
+        self.assertEqual((engine.step_limit(row) - used_steps, row["extra_web_attempts"]),
                          (engine.state["limits"]["steps_per_question"], engine.state["limits"]["web_attempts"]))
         # A run started now takes 15 steps per working pass into its state (D-171); one started before keeps its 10.
         self.assertEqual(engine.state["limits"]["steps_per_question"], 15)
@@ -139,6 +141,21 @@ class RetryRequestTests(WorkflowCase):
         public = json.loads((self.work / "research_questions.json").read_text(encoding="utf-8"))
         empirical = next(r for r in public["questions"] if r["id"] == "task_empirical")
         self.assertEqual(empirical["retry_adopted"], retry_requests(self.work, INPUT_HASH)["task_empirical"]["requested_at"])
+
+    def test_each_new_attempt_gets_the_steps_of_a_new_question_and_no_more(self):
+        """Review 2026-12-23: every attempt added a pass to the ones granted before, used or not, and a revalidation
+        that began again at step 0 kept them all."""
+        self.block_empirical_task()
+        engine = self.engine()
+        engine.initialise(self.fixture.discovery, self.fixture.index, None, ())
+        row, allowance = engine.state["tasks"]["task_empirical"], engine.state["limits"]["steps_per_question"]
+        for step in (3, 7):
+            row.update(status="blocked", outcome="evidence_block", step=step)
+            engine.reopen_task(row, activity="New attempt", feedback=[])
+            self.assertEqual(engine.step_limit(row) - row["step"], allowance)
+        row.update(status="verified", answer=engine.state["tasks"]["task_definition"]["answer"])
+        revalidate(row)
+        self.assertEqual((row["step"], engine.step_limit(row)), (0, allowance))
 
     def test_the_new_attempt_runs_and_a_second_block_waits_for_a_new_request(self):
         self.block_empirical_task()
@@ -280,6 +297,30 @@ class AcceptedGapTests(WorkflowCase):
         calls = len(self.fixture.calls)
         self.assertEqual(self.run_engine().state["phase"], "completed")
         self.assertEqual(len(self.fixture.calls), calls)
+
+    def test_a_decision_on_a_question_never_searched_comes_before_its_owed_web_search(self):
+        """Review 2026-12-23: a question blocked under the old rule without a web attempt was searched on the resume
+        although the editor had accepted it as a gap, and an editor's new attempt lost its hint to that search."""
+        self.block_empirical_task()
+        state = read_value(self.work / "question_research/state.json")
+        state["tasks"]["task_empirical"].update(web_attempts=0, fallbacks=2, outcome="evidence_block")
+        for decide in ("gap", "retry"):
+            with self.subTest(decide=decide):
+                save_value(self.work / "question_research/state.json", copy.deepcopy(state))
+                if decide == "gap":
+                    approve_research_gap(self.root, "run_test", "task_empirical", "Not needed.")
+                else:
+                    (self.work / "gap_approvals.json").unlink()
+                    approve_research_retry(self.root, "run_test", "task_empirical", "Read the original paper")
+                engine = self.engine()
+                with patch.object(engine, "research_tasks", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                    engine.run(self.fixture.discovery, self.fixture.index)
+                row = engine.state["tasks"]["task_empirical"]
+                if decide == "gap":
+                    self.assertEqual((row["status"], row["outcome"]), ("blocked", "accepted_gap"))
+                else:
+                    self.assertEqual((row["status"], row["fallbacks"]), ("researching", 0))
+                    self.assertIn("Note from the editor: Read the original paper", row["feedback"])
 
     def test_a_synthesis_goes_on_without_a_prerequisite_accepted_as_a_gap(self):
         # Ontologies, 2026-09-30: the closing question hung on 48 tasks, and one accepted gap among them would block it.

@@ -15,7 +15,7 @@ from pathlib import Path
 from .codex import CodexAdapter  # noqa: F401  (tests patch podcast_automate.scripting.CodexAdapter.structured)
 from .errors import AppError
 from .execution import ExecutionChoice, selected_execution
-from .models import EpisodeScript, RunManifest, StageRecord, host_roles_of
+from .models import TWO_HOSTS, EpisodeScript, RunManifest, StageRecord, host_roles_of
 from .cast import POLISH_VERSION, cast_note, host_roles
 from .provider_pool import AdapterPool, check_adapter_versions, text_generation_settings  # noqa: F401  (re-exported)
 from .research import reconcile_budget, refund_call, reserve_call, settle_call, unanswered, validate_dossier
@@ -25,7 +25,8 @@ from .research_models import ResearchDossier
 from .research_quality import QUALITY_VERSION, load_complete_research, requirements_for
 from .run_budget import effective_limits, text_switch
 from .runner import execute_stages, manifest_path, outputs_valid
-from .script_artifacts import SPOKEN_WORDS_PER_MINUTE, script_metrics  # noqa: F401  (script_metrics re-exported; the Studio imports it from here)
+from .script_artifacts import (SPOKEN_WORDS_PER_MINUTE, script_metrics,  # noqa: F401  (script_metrics re-exported; the Studio imports it from here)
+                               titled_sources)
 from .script_checks import (MAX_PLAN_REPAIRS, checked_series_plan, episode_sources, load_plan_checkpoint,  # noqa: F401
                             outline_hash, plan_dependency_conflicts, plan_failure_message,
                             script_review_signature, validate_plan, validate_script)
@@ -34,6 +35,7 @@ from .script_pipeline import ScriptRun  # noqa: F401
 from .series_review import (SERIES_REVIEW_VERSION, SeriesReview, reviewed_scripts, round_scope, series_issues,
                             series_report)
 from .story_agent import story_entry
+from .sources import cited_documents
 from .storage import (bound_brief, digest, file_hash, load_project, project_hash, project_lock, read_yaml, write_json,
                       write_yaml)
 from .teaching import DESIGN_VERSION, TEACHING_VERSION
@@ -54,6 +56,8 @@ PROMPT_STAGES = ("writing", "narration", "polishing")
 # - Gemini spoke the 15 Orlagau episodes (2026-10) at 137 to 151, most near 148.
 # Qwen keeps the 130 measured on the Transformer recordings (SPOKEN_WORDS_PER_MINUTE).
 STARTING_RATES = {"elevenlabs_tts": 150, "google_gemini_tts": 148}
+# What a run's inputs may correct of a stored source (source_inputs).
+SHOWN_FIELDS = ("title", "authors", "published_date", "date_basis")
 # A measured rate outside this range is no speech rate (a broken export, a script that is not the recording's).
 PLAUSIBLE_RATES = (90, 220)
 # The lengths a revision may be given instead of its plan's (revision_inputs), in minutes: the narration lab's ten-minute
@@ -187,9 +191,10 @@ def resumed_run(root, run_id):
             "speaking_rate": saved_inputs.get("speaking_rate"), "episode_minutes": saved_inputs.get("episode_minutes")}
 
 
-def revision_inputs(root, revise, feedback, research_id, dossier, roles=None, minutes=None):
+def revision_inputs(root, revise, feedback, research_id, dossier, roles=TWO_HOSTS, minutes=None):
     """Reuse the approved plan of the latest published script for an editorial revision. ``minutes`` is the revision's
-    own length (REVISION_MINUTES): the episode it starts from carries it, the outline keeps its plan."""
+    own length (REVISION_MINUTES): the episode it starts from carries it, the outline keeps its plan. ``roles`` are the
+    project's hosts today, which the new draft speaks; the published one is held to the hosts it was written for."""
     try:
         pointer = root / "episodes" / revise / "latest.json"
         if not pointer.exists():
@@ -212,9 +217,10 @@ def revision_inputs(root, revise, feedback, research_id, dossier, roles=None, mi
     # A story agent's episode has its own chapters (story/<episode>/entry.json): its text is checked against them, and
     # its revision starts from them (story_agent.revision_entry, D-184).
     written = story_entry(previous_work, selected_entry)
-    # A revision may be requested precisely because the existing text has the wrong length.
-    if validate_plan(inherited_plan, dossier) or validate_script(original, written, check_duration=False,
-                                                                         **({'roles': roles} if roles else {})):
+    # A revision may be requested precisely because the existing text has the wrong length; and the brief may have
+    # gained or lost its third host since (2026-12-23 review: that ended every revision of the older episodes).
+    spoken = tuple(previous_inputs.get("host_roles") or TWO_HOSTS)
+    if validate_plan(inherited_plan, dossier) or validate_script(original, written, check_duration=False, roles=spoken):
         raise AppError("Vorhandenes Skript oder Plan verletzt die Quellenzuordnung.", code="invalid_script", status="blocked")
     if minutes is not None:
         # A revision may also be asked to be shorter or longer than its plan (2026-11-08: Geld verstehen ep_003, 55
@@ -228,6 +234,7 @@ def revision_inputs(root, revise, feedback, research_id, dossier, roles=None, mi
     carried = [*((previous_inputs.get("revision") or {}).get("supplement_runs") or []), previous_id]
     revision = {"source_run_id": previous_id, "original_script": original.model_dump(), "feedback": feedback,
                 **({"entry": written.model_dump()} if written is not selected_entry else {}),
+                **({"published_hosts": list(spoken)} if set(spoken) != set(roles) else {}),
                 "supplement_runs": list(dict.fromkeys(carried))}
     return inherited_plan, inherited_knowledge, revision
 
@@ -331,7 +338,7 @@ def approve_outline(root: Path, run_id: str, plan_hash: str) -> None:
                                                  "approved_at": datetime.now(timezone.utc).isoformat()})
 
 
-def new_run(root, research_id, dossier, *, episode, revise, feedback, roles=None, outline_run=None, minutes=None):
+def new_run(root, research_id, dossier, *, episode, revise, feedback, roles=TWO_HOSTS, outline_run=None, minutes=None):
     inherited_plan = inherited_knowledge = revision = None
     if revise:
         inherited_plan, inherited_knowledge, revision = revision_inputs(root, revise, feedback, research_id, dossier, roles,
@@ -367,11 +374,33 @@ def style_notes(root: Path) -> str:
     return path.read_text(encoding="utf-8").strip() if path.is_file() else ""
 
 
-def run_inputs(config, research_id, dossier, discovery, sources, context, state, text_generation, notes=""):
-    """The frozen inputs whose digest binds checkpoints, approvals and resumes of this run."""
+def source_inputs(root, research_id, sources, saved):
+    """How a run's inputs hold its sources: the research run's own source index by path and checksum, and the titles,
+    authors and dates that index stores wrongly (sources.cited_documents), as they are today. A run started before
+    2026-12-23 holds a copy of the index and keeps it: 82 finished runs took up to 112 MB each for it, and every
+    resume and recording read them. script_artifacts.run_sources reads both."""
+    if saved is not None and "sources_file" not in saved:
+        return {"sources": sources.model_dump()}
+    path = manifest_path(root, research_id).parent / "complete_research/source_index.json"
+    if saved is not None:
+        titles = saved.get("source_titles")
+    else:
+        titles = {}
+        for stored, shown in zip(sources.sources, cited_documents(root, sources.sources), strict=True):
+            changed = {key: value for key, value in shown.model_dump(mode="json").items()
+                       if key in SHOWN_FIELDS and value != getattr(stored, key)}
+            if changed:
+                titles[stored.id] = changed
+    return {"sources_file": {"path": path.relative_to(root).as_posix(), "sha256": file_hash(path)},
+            **({"source_titles": titles} if titles else {})}
+
+
+def run_inputs(root, config, research_id, dossier, discovery, sources, context, state, text_generation, notes=""):
+    """The frozen inputs whose digest binds checkpoints, approvals and resumes of this run. The keys of
+    script_artifacts.LATE_INPUTS stay last, in that order."""
     config_hash = project_hash(config)
     inputs = {"research_run": research_id, "dossier": dossier.model_dump(), "context": context,
-              "sources": sources.model_dump(), "discovery": discovery.model_dump(),
+              **source_inputs(root, research_id, sources, state["saved_inputs"]), "discovery": discovery.model_dump(),
               "project": config_hash, "version": SCRIPT_VERSION, "teaching_version": TEACHING_VERSION,
               "design_version": DESIGN_VERSION,
               "polish_version": POLISH_VERSION, "host_roles": host_roles(config),
@@ -424,6 +453,26 @@ def retire_prompt_stages(root: Path, run_id: str) -> bool:
     return True
 
 
+def refuse_older_version(root, work, episode):
+    """A resumed run whose episode (every one of its plan without ``episode``) a later run has published since stops
+    before its next paid call: publishing it would replace the newer version by an older one (2026-12-23 review)."""
+    try:
+        plan = json.loads((work / "series_plan.json").read_text(encoding="utf-8"))
+        episodes = [episode] if episode else [entry["episode_id"] for entry in plan["episodes"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    for episode_id in episodes:
+        try:
+            published = json.loads((root / "episodes" / episode_id / "latest.json").read_text(encoding="utf-8"))["run_id"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        # Run ids start with the time the run began (new_run), so they sort by it.
+        if published > work.name:
+            raise AppError(f"Folge {episode_id} wurde inzwischen von einem neueren Lauf veröffentlicht ({published}). "
+                           "Diesen älteren Lauf fortzusetzen würde die neuere Fassung ersetzen. Für Änderungen die "
+                           "veröffentlichte Folge überarbeiten.", code="newer_script_published", status="blocked")
+
+
 def bind_manifest(root, work, state, config, config_hash, inputs, input_hash, research_id, text_generation, plan_only):
     """Validate a resumed manifest against today's inputs, or create the run folder for a new one."""
     manifest = state["manifest"]
@@ -431,6 +480,8 @@ def bind_manifest(root, work, state, config, config_hash, inputs, input_hash, re
         if manifest.kind != "script" or manifest.input_hash != input_hash:
             raise AppError("Skripteingaben geändert; einen neuen script-Lauf starten.",
                            code="inputs_changed", status="blocked")
+        if not plan_only:
+            refuse_older_version(root, work, state["episode"])
         for relative, expected in manifest.stages["publish"].outputs.items():
             if relative.startswith("episodes/") and relative.endswith("/script.yaml"):
                 current = root / relative
@@ -543,7 +594,7 @@ def run_script(root: Path, *, episode: str | None = None, resume=False, run_id=N
         if resume:
             snapshot = state["path"].parent / "project_snapshot.yaml"
             hash_config = bound_brief(config, read_yaml(snapshot) if snapshot.is_file() else None, "script")
-        config_hash, inputs, input_hash = run_inputs(hash_config, research_id, dossier, discovery, sources, context,
+        config_hash, inputs, input_hash = run_inputs(root, hash_config, research_id, dossier, discovery, sources, context,
                                                      state, text_generation, notes)
         work = state["path"].parent
         manifest = bind_manifest(root, work, state, config, config_hash, inputs, input_hash, research_id,
@@ -560,7 +611,8 @@ def run_script(root: Path, *, episode: str | None = None, resume=False, run_id=N
         write_json(root / "runs/latest.json", {"run_id": manifest.run_id})
         pipeline = ScriptRun(root=root, work=work, config=config, manifest=manifest, adapter=adapter,
                              input_hash=input_hash, research_id=research_id, dossier=dossier, discovery=discovery,
-                             sources=sources, context=context, episode=state["episode"], revision=state["revision"],
+                             sources=titled_sources(sources, inputs.get("source_titles") or {}), context=context,
+                             episode=state["episode"], revision=state["revision"],
                              execution=state["execution"], plan_only=plan_only, previous_outline=previous_outline,
                              outline_feedback=outline_feedback, series_review_version=state["series_review_version"],
                              text_generation=text_generation, resume=resume, style_notes=notes, probe_key=probe_key,
