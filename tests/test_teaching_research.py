@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from podcast_automate.editorial import MACHINE_LEARNING_TERMS, TERMINOLOGY, TOPIC_TERMINOLOGY
 from podcast_automate.errors import AppError
-from podcast_automate.narration import MissingStory, StoryMaterial
+from podcast_automate.narration import MissingStory, StoryMaterial, allowed_sections
 from podcast_automate.research_ledger import read_value, save_value
 from podcast_automate.research_models import (Evidence, Finding, ResearchDiscovery, SourceDocument,
                                               SourceSection)
@@ -534,6 +534,24 @@ class FoundationResearchTests(unittest.TestCase):
                                                          self.context, self.sources, carried=[self.work])
         self.assertIn("better match", carried.findings[0].statement)
         self.assertTrue(any(path.name == "receipt.json" for path in outputs))
+        # 2026-12-23 review: the receipts were checked against the brief of today only, so a voice, an audience or a
+        # host name changed since the episode was published refused every revision of it: all 101 receipts of the four
+        # real projects. A carried run's receipt counts by the brief that run started with.
+        write_yaml(self.work / "project_snapshot.yaml", self.config.model_dump(mode="json"))
+        changed = self.config.model_copy(update={"voice_profile": {"host_a": "Ryan", "host_b": "Serena"},
+                                                 "audience_level": "Listeners who know the first season"})
+        later = apply_foundations(self.root, revision, changed, [self.entry], self.dossier, self.context, self.sources,
+                                  carried=[self.work])[0]
+        self.assertIn("better match", later.findings[0].statement)
+        # The run's own supplements stay bound to its own brief, and a changed file is refused as before.
+        with self.assertRaises(AppError) as own:
+            apply_foundations(self.root, self.work, changed, [self.entry], self.dossier, self.context, self.sources)
+        self.assertEqual(own.exception.code, "invalid_supplement")
+        evidence = self.work / "teaching/ep_001/supplement/evidence.json"
+        evidence.write_bytes(evidence.read_bytes() + b" ")
+        with self.assertRaises(AppError):
+            apply_foundations(self.root, revision, changed, [self.entry], self.dossier, self.context, self.sources,
+                              carried=[self.work])
 
     def test_scope_change_blocks_instead_of_silently_replanning(self):
         def invoke(*args, **kwargs):
@@ -796,6 +814,29 @@ class FoundationResearchTests(unittest.TestCase):
         self.research(invoke)
         self.assertTrue(prompts and all(ASSEMBLED_ALLOWANCE in prompt for prompt in prompts))
 
+    def test_a_work_the_editor_provided_keeps_its_citation_in_every_script_prompt(self):
+        """2026-12-23 review: a provided work without a web address reached the script review and the supplement's
+        readers without its citation, so it read as the editor's own notes, which are no evidence."""
+        from types import SimpleNamespace
+        from podcast_automate.script_pipeline import ScriptRun
+        works = self.sources.model_copy(update={"sources": [
+            source.model_copy(update={"citation": "Kuran: Private Truths, Public Lies (1995)", "url": "", "final_url": ""})
+            for source in self.sources.sources]})
+        reference = self.dossier.findings[0].evidence[0].reference
+        given = episode_sources(self.entry, self.dossier, self.context, works)
+        self.assertEqual({document["citation"] for document in given}, {"Kuran: Private Truths, Public Lies (1995)"})
+        run = SimpleNamespace(sources=works, run_probes=lambda: [
+            {"gap_id": "gap", "status": "hits_unread", "hits": [{"reference": reference}]}])
+        (pinned,) = ScriptRun.pinned_sections(run, ["gap"])
+        self.assertEqual(pinned["citation"], "Kuran: Private Truths, Public Lies (1995)")
+        # A source found on the web keeps the row it had.
+        plain = episode_sources(self.entry, self.dossier, self.context, self.sources)
+        self.assertNotIn("citation", plain[0])
+        # What a session's material and the saved story material are signed by holds sections only, so a run begun
+        # before the citation was named goes on with both.
+        self.assertEqual(allowed_sections(self.entry, self.dossier, given),
+                         allowed_sections(self.entry, self.dossier, plain))
+
     def test_pinned_sections_join_a_supplement_context_without_duplicating_it(self):
         from podcast_automate.teaching_research import merge_pinned
         context = [{"source_id": "src_a", "sections": [{"reference": "src_a#s1", "text": "One."}]}]
@@ -872,6 +913,31 @@ class FoundationResearchTests(unittest.TestCase):
         self.assertTrue(all(stage.attempts == 1 for stage in resumed.stages.values()))
         self.assertEqual((work / "gap_probes.json").read_bytes(), before)
 
+    def test_a_revision_does_not_research_a_gap_the_published_episode_has_settled(self):
+        """2026-12-23 review: a revision probed the research anew, so all four real ones paid for a supplement on gaps
+        the run they revise had read, and its answer to a research limit came back as a limit to state."""
+        self.forget_research_reads()
+        rounds, reviews = [], []
+        answer = self.script_model(rounds)
+
+        def model(prompt, schema, directory, **kwargs):
+            if schema is ScriptReview:
+                reviews.append(json.loads(prompt.splitlines()[-1])["gap_probes"])
+            return answer(prompt, schema, directory, **kwargs)
+        with patch("podcast_automate.script_pipeline.ScriptRun.knowledge_gaps", return_value=self.SEEDED), \
+             patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=model), \
+             patch("podcast_automate.sources.download", return_value=(HTML, "text/html", "https://example.org/paper0")):
+            published = run_script(self.root)
+            self.assertEqual((published.status, len(rounds)), ("completed", 1))
+            revised = run_script(self.root, revise="ep_001", feedback="Tighter.")
+            again = run_script(self.root, revise="ep_001", feedback="Tighter still.")
+        self.assertEqual((revised.status, again.status), ("completed", "completed"))
+        self.assertEqual(len(rounds), 1, "the gap is read once for the episode")
+        self.assertEqual(self.probes_of(revised), self.probes_of(published))
+        self.assertEqual(self.probes_of(again), self.probes_of(published), "a revision of a revision carries it on")
+        self.assertEqual(reviews[1], reviews[0], "the review hears the gap is answered")
+        self.assertFalse(list((self.root / "runs" / revised.run_id).glob("teaching/ep_001/supplement*")))
+
     GERMAN = {"gap_de": "Die Regel, nach der jede Konfiguration ihren Wert erhält, fehlt."}
 
     def test_a_german_gap_the_words_miss_is_found_by_jev_and_read_like_a_term_hit(self):
@@ -901,6 +967,17 @@ class FoundationResearchTests(unittest.TestCase):
         request = json.loads((work / "script_request.json").read_text(encoding="utf-8"))
         self.assertTrue(request["execution"]["jev_probe"])
         self.assertFalse([path for path in work.rglob("*") if path.is_file() and b"test-key" in path.read_bytes()])
+        # A second run of the same research asks Jev nothing the first has asked, and costs nothing for it.
+        with patch("podcast_automate.script_pipeline.ScriptRun.knowledge_gaps", return_value=self.GERMAN), \
+             patch("podcast_automate.jev.JevClient.decide", side_effect=AssertionError("asked again")), \
+             patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=self.script_model(rounds)), \
+             patch("podcast_automate.sources.download", return_value=(HTML, "text/html", "https://example.org/paper0")):
+            second = run_script(self.root, jev_probe=True, probe_key="test-key")
+        self.assertEqual(second.status, "completed")
+        self.assertEqual([row["hits"] for row in self.probes_of(second)], [row["hits"] for row in probes])
+        shared = json.loads((self.root / "runs" / second.run_id / "jev_probe.json").read_text(encoding="utf-8"))
+        self.assertEqual((shared["status"], shared["requests"], shared["cost_usd"], shared["reused_answers"]),
+                         ("completed", 0, 0, len(asked)))
         # Without the probe the same gap stands as no_hits and costs no supplement round.
         rounds.clear()
         with patch("podcast_automate.script_pipeline.ScriptRun.knowledge_gaps", return_value=self.GERMAN), \

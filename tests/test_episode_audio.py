@@ -16,7 +16,7 @@ from podcast_automate.runner import manifest_path, outputs_valid, status
 from podcast_automate.script_models import ScenePlan, SeriesPlan
 from podcast_automate.scripting import run_script
 from podcast_automate.speech import AudioChoice, PausePolicy
-from podcast_automate.storage import digest, file_hash, project_hash, read_yaml, write_json, write_yaml
+from podcast_automate.storage import approval_hash, digest, file_hash, project_hash, read_yaml, write_json, write_yaml
 from tests import script_fixtures as fixtures
 from tests.test_audio import tone
 
@@ -209,6 +209,74 @@ class EpisodeAudioTests(unittest.TestCase):
         # The audio decision keeps the operator's overrides across the run that used them.
         self.assertEqual(read_yaml(self.root / "episodes/ep_001/audio_review.yaml")["spoken_overrides"],
                          {"seg_002": "Es bewertet Möglichkeiten."})
+
+    def revise(self, text):
+        """Revise the episode so its second segment says ``text`` under the id it had."""
+        draft = fixtures.example_script()
+        draft.segments[1].text = text
+        with patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=self.fixture.model), \
+                patch("podcast_automate.claude_code.claude_command",
+                      return_value=fixtures.fake_agent(self.root.parent, draft)):
+            run = run_script(self.root, revise="ep_001", feedback="Fix the direction of the score.")
+        self.assertEqual(run.status, "completed")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg not installed")
+    def test_a_spoken_form_made_for_the_old_sentence_is_not_spoken_for_the_revised_one(self):
+        """2026-12-23: a revision keeps segment ids, and the form set for a segment won by its id alone: the recording
+        of the corrected sentence spoke the old one, while the script, the transcript and the approval showed the
+        new."""
+        path = self.root / "episodes/ep_001/audio_review.yaml"
+        old, form = fixtures.example_script().segments[1].text, "Here a lower skohr is a better fit."
+        revised = "It scores possibilities. Here a higher score represents a better fit."
+        for texts in ({"seg_002": old}, None):
+            with self.subTest(texts=texts):
+                self.assertEqual(self.render().status, "completed")
+                decision = {key: value for key, value in read_yaml(path).items() if not key.startswith("spoken_")}
+                write_yaml(path, {**decision, "spoken_overrides": {"seg_002": form},
+                                  **({"spoken_override_texts": texts} if texts else {})})
+                self.spoken.clear()
+                self.assertEqual(self.render().status, "completed")
+                self.assertIn(form, self.spoken, "it is spoken for the sentence it was made for")
+                self.assertEqual(read_yaml(path)["spoken_override_texts"], {"seg_002": old},
+                                 "a form stored without its text gets it with the recording")
+                if not texts:
+                    # As an earlier version left it: no text, and a decision that still names the old script.
+                    write_yaml(path, {key: value for key, value in read_yaml(path).items() if key != "spoken_override_texts"})
+                self.revise(revised)
+                self.spoken.clear()
+                run = self.render()
+                self.assertEqual(run.status, "completed")
+                self.assertIn(revised, self.spoken)
+                self.assertNotIn(form, self.spoken)
+                report = json.loads((self.root / "episodes/ep_001/audio_latest.json").read_text(encoding="utf-8"))
+                self.assertEqual((report["spoken_overrides"], report["stale_spoken_overrides"]),
+                                 ({}, {"seg_002": {"spoken": form, "text": old if texts else None}}))
+                notes = (self.root / report["parts"][0]["audio"]).with_name("show_notes.md").read_text(encoding="utf-8")
+                self.assertNotIn(form, notes)
+                self.assertEqual(read_yaml(path)["spoken_overrides"], {"seg_002": form}, "kept for a person to check")
+                # Still stale after the decision names the revised script: a second recording does not speak it either.
+                self.spoken.clear()
+                self.assertEqual(self.render().status, "completed")
+                self.assertNotIn(form, self.spoken)
+                write_yaml(path, {key: value for key, value in read_yaml(path).items() if not key.startswith("spoken_")})
+                self.revise(old)
+
+    def test_new_limits_after_the_approval_do_not_refuse_it_and_another_voice_model_does(self):
+        """The approval names the brief without its operational fields (storage.approval_hash, 2026-12-23)."""
+        config = self.fixture.config
+        limits = config.model_copy(update={"research_limits": config.research_limits.model_copy(update={"sources": 7})})
+        sound = config.model_copy(update={"runtime": config.runtime.model_copy(update={"seed": config.runtime.seed + 1})})
+        for brief, refused in ((config, False), (limits, False), (sound, True)):
+            with self.subTest(refused=refused), patch("podcast_automate.episode_audio.execute_stages") as stages:
+                asked = dict(episode="ep_001", approve_audio=True, expected_config_hash=approval_hash(brief))
+                if refused:
+                    with self.assertRaises(AppError) as stopped:
+                        run_episode_audio(self.root, **asked)
+                    self.assertEqual(stopped.exception.code, "script_edited")
+                    stages.assert_not_called()
+                else:
+                    run_episode_audio(self.root, **asked)
+                    stages.assert_called_once()
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg not installed")
     def test_a_changed_spoken_form_is_rejected_by_the_verifier(self):

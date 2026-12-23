@@ -2,7 +2,7 @@
 title: Architecture
 doc_type: architecture
 status: current
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-23
 covers:
   - src/podcast_automate/claude_code.py
   - src/podcast_automate/codex.py
@@ -172,7 +172,9 @@ structured(prompt, output_type, directory, *, prompt_version, search=False) -> (
   requests itself and records them in `search_results.json` instead.
 - **Time limits.** Each call has the absolute limit `runtime.text_timeout_seconds` (default 1800 s, see
   [Project brief](CONFIGURATION.md#project-brief)) and is stopped as hung after `process.STALL_TIMEOUT_SECONDS` (600 s)
-  without output (`stall`); a hung call is not charged.
+  without output (`stall`); a hung call is not charged. On OpenRouter 600 s without a byte end the call as
+  `openrouter_connection`; its keepalive comments count as output, since a model may reason that long without sending
+  any of it, and the absolute limit is checked at each line, so a silent server passes it by at most those 600 s.
 - **Provider text.** Every provider's JSON goes through `call_activity.whole_text`: surrogate halves split across
   chunks are joined, and a lone half becomes U+FFFD, since a lone surrogate passes pydantic but breaks `json.dump`,
   `write_text` and `digest` later.
@@ -196,14 +198,20 @@ adapter contract it started with (`openrouter.ADAPTER_VERSION` `openrouter.v1`, 
 
 For a provider billed to a key (OpenRouter, `claude_api`; `provider_pool.AdapterPool.attempt`) every attempt leaves a
 row in the call folder's `billing.json`: `started` when it begins, replaced when it ends by `priced` (with the USD the
-receipt or the failure's `billed_usd` names), `unpriced` (time limit or stall: model work without a reported cost) or
+receipt or the failure's `billed_usd` names), `unpriced` (model work without a reported cost: a time limit, a stall, or
+an ending the adapter marks `billed_unknown`, such as a CLI on the key that died without its result line) or
 `free` (refused before any model work, such as a missing key). A killed worker leaves `started`; a repeat after a
 stall or a wrong format adds a row in the same folder. A Perplexity search call adds one row per search request, and
 `provider_pool.read_billing` also reads the rows its planning step keeps in `search_plan/`
 ([Web search through Perplexity](#web-search-through-perplexity)). `research.settle_call` counts the rows into the run
 budget once per call ([Money limit](BUSINESS_LOGIC.md#money-limit); why: D-148). A `claude_api` failure never notes a block in the
 subscription store. The pool hands the Anthropic key only to `claude_api` adapters (`provider_pool.use_anthropic_key`
-holds a Studio worker's key, `provider_pool.text_key` picks the key a choice needs).
+holds a Studio worker's key, `provider_pool.text_key` picks the key a choice needs). It caps each `claude_api` call at
+the money its run has left (`provider_pool.money_left`, from the `cost_limit_usd` that `research.reserve_call` notes in
+`budget.json`; `ClaudeCodeAdapter.limit_to`). Under `auto`, a quota refusal hands its reset to the next choice
+(`choose_subscription(refused=…)`), so the pause names it also while the extra-usage switch hides the stored block; a
+prompt too large for Claude (`unfit`) waits for Codex's reset only, and stops with `prompt_too_large` when Codex is not
+usable at all.
 
 ### Claude Code
 
@@ -212,13 +220,15 @@ holds a Studio worker's key, `provider_pool.text_key` picks the key a choice nee
 (2026-10-07), without a real call. The measurements are in the
 [Claude backend plan](specs/2026-09-19-claude-backend-plan.md).
 
-- **Finding the CLI.** The adapter looks on `PATH`, then for `~/.local/bin/claude` (`claude.exe` on Windows). An
-  npm shim (`.cmd`, `.bat`, `.ps1`) is never run through `cmd.exe`: the adapter calls `node` with the
-  `node_modules/@anthropic-ai/claude-code/cli.js` next to it, else stops with `unsupported_claude_launcher`; a missing
-  CLI stops with `claude_missing`. There is no project setting for the Claude path (why: D-013).
+- **Finding the CLI.** The adapter looks on `PATH`, then for `~/.local/bin/claude` (`claude.exe` on Windows). An npm
+  shim (`.cmd`, `.bat`, `.ps1`) is never run through `cmd.exe`: the adapter runs the package's own program next to it
+  (`node_modules/@anthropic-ai/claude-code/bin/claude.exe`; the package of an older version has `cli.js` instead, which
+  `node` runs), else stops with `unsupported_claude_launcher`; a missing CLI stops with `claude_missing`. There is no
+  project setting for the Claude path (why: D-013).
 - **Login and version.** On the subscription, `claude auth status --json` must report `loggedIn`,
-  `authMethod: "claude.ai"` and an `apiProvider` of `firstParty` or none (`claude_code.FIRST_PARTY`), else the call
-  stops with `authentication_required` or `subscription_required`; the same check holds in `check_login`,
+  `authMethod: "claude.ai"` (or `"oauth_token"` while `CLAUDE_CODE_OAUTH_TOKEN` holds the subscription's own long-lived token;
+  `claude_code.subscription_login`) and an `apiProvider` of `firstParty` or none (`claude_code.FIRST_PARTY`), else the
+  call stops with `authentication_required` or `subscription_required`; the same check holds in `check_login`,
   `subscriptions.claude_quota` and the story agent's `session_access` (why: D-236). On the API key there is no login
   check. `claude --version` must reach
   `MINIMUM_CLI_VERSION` (2.1.280) and the model's entry in `MODEL_MINIMUM_CLI` (`claude-sonnet-5-5`: 2.1.284,
@@ -243,9 +253,12 @@ holds a Studio worker's key, `provider_pool.text_key` picks the key a choice nee
   apply.
 - **Environment.** It starts from `codex.subscription_environment` and sets `DISABLE_TELEMETRY=1`,
   `DISABLE_ERROR_REPORTING=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `CLAUDE_CODE_MAX_OUTPUT_TOKENS`: 128 000
-  for `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5` (`MODEL_OUTPUT_TOKENS`), else `MAX_OUTPUT_TOKENS` (64 000)
-  (why: D-028). `CLAUDE_CONFIG_DIR` stays untouched because it holds the subscription login. A subscription call also
-  drops `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`, `ANTHROPIC_BASE_URL` and
+  for `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5` (`MODEL_OUTPUT_TOKENS`), else `MAX_OUTPUT_TOKENS`
+  (64 000) (why: D-028). `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` keeps your own Claude Code notes out of every call and
+  session, and calls and sessions out of them: story sessions had written six files there (review 2026-12-23).
+  `CLAUDE_CODE_EFFORT_LEVEL` is dropped, since it outranks `--effort` and the receipts would name another level
+  (`CALL_ENV_DROPPED`). `CLAUDE_CONFIG_DIR` stays untouched because it holds the subscription login. A subscription call
+  also drops `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`, `ANTHROPIC_BASE_URL` and
   `ANTHROPIC_AUTH_TOKEN` (`SUBSCRIPTION_ENV_DROPPED`; only `CLAUDE_CODE_OAUTH_TOKEN`, the subscription's own token,
   stays), so it never runs on a cloud account or another endpoint (why: D-236).
 - **On the API key.** `ClaudeCodeAdapter(auth="api_key", api_key=…)` is the provider `claude_api` (why: D-145). It
@@ -276,7 +289,9 @@ holds a Studio worker's key, `provider_pool.text_key` picks the key a choice nee
   subscription block), a refused key `anthropic_authentication` (`blocked`), and an account without credit
   `anthropic_credits` (`waiting_for_quota`; the CLI's category `billing_error`, else the words „credit balance“ or
   „billing“). The stream fields for these cases are unverified (V-31). Every failure on the key carries the money the
-  call cost as `billed_usd` in its details and `failure.json`.
+  call cost as `billed_usd` in its details and `failure.json`, or `billed_unknown` when the CLI reached the model and
+  named no cost; one that ended before the CLI started its session bills nothing. The cost is read before the check for
+  the key in the output.
 - **Rate-limit events.** The stream carries `rate_limit_event` entries with `status`, `resetsAt` and `rateLimitType`
   (for example `five_hour`). The last one is stored as `rate_limit` in `metadata.json` and, for the subscription, in
   the quota store; a refused event gives the exact reset time of a block. `isUsingOverage` and `overageStatus` are kept as
@@ -286,7 +301,8 @@ holds a Studio worker's key, `provider_pool.text_key` picks the key a choice nee
 - **Cost cap.** `--max-budget-usd` (`MAX_BUDGET_USD`, 12.0 per call) limits outliers; on the subscription the reported
   amount is an equivalent value, not a bill, on the API key it is money spent (recalibration: V-32). Measured with
   2.1.92 on 2026-09-19: the cap ends a call with subtype `error_max_budget_usd`, but only after the first model turn
-  has run.
+  has run. A call on the key gets less when its run has less money left ([Adapter pool](#adapter-pool)); reaching that
+  lower cap is the run's own stop `cost_limit_reached`, which a raise lets go on, not `claude_budget_cap`.
 - **Search proof.** `search_events.json` is built from the `tool_use` blocks (`WebSearch` with a query is a search,
   `WebFetch` with a URL an opened page). A call counts as research when it has any such event or
   `usage.server_tool_use.web_search_requests` above 0; an opened page without a query counts too (why: D-047).
@@ -415,7 +431,7 @@ last line), outputs (Pydantic contracts as strict JSON schema) and deterministic
 `prompts.py`. Shared rule blocks (terminology, teaching standard, continuity, episode framing, evidence rules) are
 placed before the task-specific instructions.
 
-Every call carries a version tag in code, for example `story_review_repair.v3-source-refs`
+Every call carries a version tag in code, for example `story_review_repair.v4-limits`
 (`script_pipeline.STORY_REPAIR_VERSION`). Checkpoints are bound to the hash of the complete composed prompt, so a
 text change repeats only the affected calls ([Runs, resume and input binding](BUSINESS_LOGIC.md#runs-resume-and-input-binding)).
 When the meaning of a prompt changes, the tag at the call site is bumped so receipts show which wording produced a
@@ -664,7 +680,7 @@ The rest sits next to it:
 | `script_request.json` | Script run: research run, episode, execution mode and the bound text choice (`text_generation`) |
 | `research_request.json` | Research run: the bound text choice (when chosen explicitly), requirements, quality policy and seed corpus |
 | `probe_request.json` | Text probe with a backend other than `codex_cli` |
-| `budget.json`, `budget_projection.json` | Budget use and projection ([Budgets](BUSINESS_LOGIC.md#budgets)); a run billed to a key also keeps its money in `budget.json` (`billed_usd`, `priced_attempts`, `estimated_usd`, `unpriced_attempts`, `external_usd`, `settled`, `settled_external`) and a `cost` block in the projection ([Money limit](BUSINESS_LOGIC.md#money-limit)) |
+| `budget.json`, `budget_projection.json` | Budget use and projection ([Budgets](BUSINESS_LOGIC.md#budgets)); a run billed to a key also keeps its money in `budget.json` (`billed_usd`, `priced_attempts`, `estimated_usd`, `unpriced_attempts`, `external_usd`, `settled`, `settled_external`, the limit of its last billed call `cost_limit_usd`, and while a story session runs its `session_grants`) and a `cost` block in the projection ([Money limit](BUSINESS_LOGIC.md#money-limit)) |
 | `calls/call_NNN/` | One folder per model call (below) |
 | `model_trace.json` | Shared ring buffer of the live output ([Progress and telemetry](STUDIO.md#progress-and-telemetry)) |
 | `status_reports/` | Status briefs and their call metadata |

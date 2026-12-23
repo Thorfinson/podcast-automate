@@ -22,6 +22,8 @@ from .errors import AppError
 from .models import THIRD_HOST, Contract, HostVoices
 from .openrouter import NoRedirect, api_failure, refusal_reason
 from .qwen_worker import spoken_settings
+from .speech_takes import (HEALTH_MIN_CHARACTERS, USAGE_FILE, NoAudio, SpeechUsage, checked_take, in_passage,
+                           rate_defect, whole_answer)
 from .spoken_forms import SpokenForms, spoken_text
 from .storage import digest, file_hash, file_lock, inside, read_text, write_json
 
@@ -239,12 +241,14 @@ class AudioChoice(Contract):
         return next(voice for voice in THIRD_VOICES[self.provider]
                     if voice not in (self.voices["host_a"], self.voices["host_b"]))
 
-    def for_hosts(self, config):
+    def for_hosts(self, config, speakers=None):
         """The choice with a voice for every host of ``config``: a project with a third host (D-179) adds host_c to
-        ``voices``. Every engine looks a segment's voice up by its speaker, so this is the choice a recording speaks;
+        ``voices``, unless ``speakers``, the hosts an episode speaks, leaves it out: an episode written before the
+        third host joined needs no voice for it (D-288). Every engine looks a segment's voice up by its speaker, so this is the choice a recording speaks;
         approvals, inputs and hashes keep the choice itself. Not validated again, since ``voices`` holds two roles
         everywhere else."""
-        if not getattr(config, "third_host", None) or THIRD_HOST in self.voices:
+        if not getattr(config, "third_host", None) or THIRD_HOST in self.voices or (
+                speakers is not None and THIRD_HOST not in speakers):
             return self
         return self.model_copy(update={"voices": {**self.voices, THIRD_HOST: self.third_voice_for()}})
 
@@ -386,8 +390,7 @@ def evict(path):
 # per second, counted from its first to its last audible sound without the silences over a second; the read-only
 # scan of 1,620 takes behind audio.SILENCE_LEVEL measured p1 12.9, median 16.6 and p99 20.4, and found one take of
 # 1,248 characters cut to 0.37 s (Asimov ep_013 s3_09, exported unnoticed). A silence over 2.5 s needs a pause tag.
-HEALTH_MIN_CHARACTERS = 80
-HEALTH_RATE = (8.0, 25.0)
+# The rate's bounds are speech_takes.HEALTH_RATE, with a number's digits counted as they are spoken.
 HEALTH_SILENCE_SECONDS = 2.5
 SAMPLE_RATE = 24000
 # The inline tags of the expression layer (expression.TAG) are performed, not read, so they are not characters.
@@ -404,15 +407,12 @@ def take_defect(pcm, heard):
     long = [length / SAMPLE_RATE for _, length in runs if length > HEALTH_SILENCE_SECONDS * SAMPLE_RATE]
     if len(long) > sum(heard.count(tag) for tag in PAUSE_TAGS):
         return f"Die Aufnahme enthält {max(long):.1f} s Stille, die kein Pausen-Tag erklärt."
-    characters = len(" ".join(SPOKEN_TAG.sub(" ", heard).split()))
-    if characters >= HEALTH_MIN_CHARACTERS:
+    said = " ".join(SPOKEN_TAG.sub(" ", heard).split())
+    if len(said) >= HEALTH_MIN_CHARACTERS:
         edges = sum(length for start, length in runs if start == 0 or start + length >= total)
         pauses = sum(length for start, length in runs
                      if 0 < start and start + length < total and length > SAMPLE_RATE)
-        rate = characters * SAMPLE_RATE / (total - edges - pauses)
-        if not HEALTH_RATE[0] <= rate <= HEALTH_RATE[1]:
-            return (f"{characters} Zeichen in {total / SAMPLE_RATE:.2f} s Audio, also {rate:.1f} Zeichen pro Sekunde; "
-                    f"plausibel sind {HEALTH_RATE[0]:g} bis {HEALTH_RATE[1]:g}.")
+        return rate_defect(said, (total - edges - pauses) / SAMPLE_RATE)
     return ""
 
 
@@ -491,6 +491,7 @@ class GeminiSpeech:
         self.timeout = timeout
         self.model = model
         self.throttle_file = throttle_file
+        self.usage = SpeechUsage()
 
     def require_key(self):
         if not self._key.get_secret_value():
@@ -533,13 +534,9 @@ class GeminiSpeech:
         self.require_key()
         started = time.monotonic()
         # The health gate: an implausible take is asked for once more, then the recording stops (take_defect).
-        pcm, generation = self.request(heard, voice, cache)
-        if defect := take_defect(pcm, heard):
-            pcm, generation = self.request(heard, voice, cache)
-            if again := take_defect(pcm, heard):
-                raise AppError(f"Gemini lieferte zweimal eine unplausible Aufnahme. Zuerst: {defect} Dann: {again} "
-                               "Fertige Abschnitte bleiben gespeichert; Fortsetzen nimmt diesen Abschnitt neu auf.",
-                               code="invalid_speech", status="blocked")
+        pcm, generation = checked_take(
+            lambda: self.request(heard, voice, cache), lambda pcm, _: take_defect(pcm, heard), self.usage, "Gemini",
+            "Fertige Abschnitte bleiben gespeichert; Fortsetzen nimmt diesen Abschnitt neu auf.")
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=cache) as temporary:
             wav = Path(temporary) / "audio.wav"
@@ -567,15 +564,15 @@ class GeminiSpeech:
                 with build_opener(NoRedirect()).open(request, timeout=self.timeout) as response:
                     if response.status != 200:
                         raise api_failure(response.status)
+                    self.usage.answered(len(heard))
                     content_type = response.headers.get("Content-Type", "").lower()
                     if content_type.split(";")[0].strip() not in {"audio/pcm", "audio/l16"}:
-                        raise AppError("OpenRouter lieferte kein PCM-Audio. Es wurde kein Abschnitt gespeichert.",
-                                       code="invalid_audio", status="blocked")
+                        raise NoAudio("OpenRouter lieferte kein PCM-Audio. Es wurde kein Abschnitt gespeichert.")
                     rate = re.search(r"rate\s*=\s*(\d+)", content_type)
                     if rate and rate[1] != "24000":
                         raise AppError("Unerwartete Abtastrate von OpenRouter.", code="invalid_audio")
                     maximum = 32 * 1024 * 1024
-                    pcm = response.read(maximum + 1)
+                    pcm = whole_answer(response.read(maximum + 1), response.headers, maximum)
                     declared_length = response.headers.get("Content-Length")
                     if declared_length is not None and (not declared_length.isdigit() or int(declared_length) != len(pcm)):
                         raise AppError("Gemini-Audio wurde unvollständig übertragen.", code="invalid_audio", status="blocked")
@@ -624,8 +621,10 @@ class GeminiSpeech:
                 raise AppError("Gemini-TTS-Anfrage abgewiesen. Verfügbarkeit des Modells, Stimme und Textlänge prüfen.",
                                code="openrouter_speech_request", status="blocked") from None
             raise api_failure(code, refusal_reason(body, (secret,)) if code == 403 else "") from None
-        if not pcm or len(pcm) % 2 or len(pcm) > maximum or not any(pcm):
+        if len(pcm) > maximum:
             raise AppError("OpenRouter lieferte leeres oder ungültiges Audio.", code="invalid_audio", status="blocked")
+        if not pcm or len(pcm) % 2 or not any(pcm):
+            raise NoAudio("OpenRouter lieferte leeres oder ungültiges Audio.")
         # Never persist an accidentally echoed credential, including a mislabeled error body.
         error_body = False
         try:
@@ -643,6 +642,7 @@ def run_gemini_tts(config, script, root, work, choice, api_key=None, *, table=No
     is the adapter to record with, a ``parallel_speech.LockedGeminiSpeech`` when episodes record in parallel."""
     engine = engine or GeminiSpeech(api_key, timeout=config.runtime.tts_timeout_seconds, model=choice.model,
                                     throttle_file=shared_throttle(root))
+    engine.usage = SpeechUsage(work / USAGE_FILE)
     table = table if table is not None else SpokenForms()
     rows, paths = [], []
     for segment in script.segments:
@@ -653,11 +653,7 @@ def run_gemini_tts(config, script, root, work, choice, api_key=None, *, table=No
         try:
             path = engine.synthesize(segment.text, voice, config.language, root / "cache/audio/gemini", spoken=spoken)
         except AppError as exc:
-            if exc.code != "invalid_speech":
-                raise
-            # Named by segment, so the listener knows which passage to check (docs/AUDIO.md).
-            raise AppError(f"Abschnitt {segment.segment_id}: {exc}", code=exc.code, status=exc.status,
-                           details={**exc.details, "segment_id": segment.segment_id}) from exc
+            raise in_passage(exc, [segment.segment_id]) from exc
         paths.append(path)
         rows.append({"segment_id": segment.segment_id, "path": path.relative_to(root / "cache/audio").as_posix(),
             "sha256": file_hash(path), "settings": speech_settings(segment.text, voice, config.language, spoken, choice.model)})

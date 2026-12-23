@@ -18,10 +18,11 @@ from pathlib import Path
 
 from .call_activity import clean_status
 from .claude_code import (FIRST_PARTY, MINIMUM_CLI_VERSION, claude_block_window, claude_command, claude_environment,
-                          format_local, login_status, parse_version, version_text)
+                          format_local, login_status, parse_version, subscription_login, version_text)
 from .codex import executable_command, subscription_environment
 from .codex_stream import read_rate_limits
 from .errors import AppError
+from .logs import logger
 from .process import run_process
 from .storage import file_lock, read_text, write_json
 
@@ -81,6 +82,16 @@ def update_store(section: str, values: dict, *, remove=(), remove_if=None) -> di
     return current
 
 
+def remember(section: str, values: dict) -> None:
+    """Cache what a check just found. The answer counts without the cache: a store that is busy or cannot be written
+    never stops the choice it was asked for (review 2026-12-23)."""
+    try:
+        update_store(section, values)
+    except (AppError, OSError) as exc:
+        logger("subscriptions").warning("Kontingentstand nicht gespeichert (%s): %s",
+                                        getattr(exc, "code", type(exc).__name__), exc)
+
+
 def iso_at(seconds) -> str:
     return datetime.fromtimestamp(seconds, timezone.utc).isoformat()
 
@@ -116,12 +127,18 @@ def normalize_codex_limits(raw: dict, *, checked_at: str) -> dict:
                 "plan": plan, "windows": [], "resets_at": None, "checked_at": checked_at}
     top = limits.get("rateLimits") if isinstance(limits.get("rateLimits"), dict) else {}
     by_id = limits.get("rateLimitsByLimitId") if isinstance(limits.get("rateLimitsByLimitId"), dict) else {}
-    sources = [entry for entry in by_id.values() if isinstance(entry, dict)] or ([top] if top else [])
-    windows, reached, spend = [], None, False
-    for entry in sources:
-        plan = entry.get("planType") if isinstance(entry.get("planType"), str) else plan
-        reached = reached or (entry.get("rateLimitReachedType") if isinstance(entry.get("rateLimitReachedType"), str) else None)
-        spend = spend or bool(entry.get("spendControlReached"))
+    named = {name: entry for name, entry in by_id.items() if isinstance(entry, dict)} or ({"codex": top} if top else {})
+    # The account's own limit is ``codex``; the server may list meters of other models beside it, and a spent one of
+    # those says nothing about this limit.
+    decisive = {"codex"} if "codex" in named else set(named)
+    windows, spent, reached, spend = [], [], None, False
+    for name_, entry in named.items():
+        decides = name_ in decisive
+        plan = entry.get("planType") if decides and isinstance(entry.get("planType"), str) else plan
+        first = len(windows)
+        reached = reached or (entry.get("rateLimitReachedType")
+                              if decides and isinstance(entry.get("rateLimitReachedType"), str) else None)
+        spend = spend or (decides and bool(entry.get("spendControlReached")))
         for name in ("primary", "secondary"):
             window = entry.get(name)
             if not isinstance(window, dict):
@@ -133,10 +150,14 @@ def normalize_codex_limits(raw: dict, *, checked_at: str) -> dict:
                             "used_percent": used if isinstance(used, (int, float)) and not isinstance(used, bool) else None,
                             "window_minutes": minutes if isinstance(minutes, int) and not isinstance(minutes, bool) else None,
                             "resets_at": iso_from_epoch(window.get("resetsAt"))})
-    exhausted = [w for w in windows if w["used_percent"] is not None and w["used_percent"] >= 100]
+        if decides:
+            spent.extend(windows[first:])
+    exhausted = [w for w in spent if w["used_percent"] is not None and w["used_percent"] >= 100]
     allowed = limits.get("ordinaryUsageAllowed")
     available = not exhausted and not reached and not spend and allowed is not False
-    resets = sorted(w["resets_at"] for w in (exhausted or windows) if w["resets_at"])
+    # Codex works again once every spent window is reset: the latest of them. A block that names no spent window ends
+    # at the earliest reset. Before (review 2026-12-23), a spent week beside a spent five-hour window named the latter's.
+    resets = sorted((w["resets_at"] for w in (exhausted or spent) if w["resets_at"]), reverse=bool(exhausted))
     reason = None if available else (reached or ("spend_control_reached" if spend else None) or
                                      ("window_exhausted" if exhausted else "usage_not_allowed"))
     return {"provider": "codex_cli", "available": available, "usable": True, "reason": reason, "plan": plan,
@@ -169,7 +190,7 @@ def codex_quota(settings, *, refresh=False, clock=time.time) -> dict:
         except AppError as exc:
             snapshot = {"provider": "codex_cli", "available": False, "usable": False, "reason": exc.code,
                         "plan": None, "windows": [], "resets_at": None, "checked_at": checked_at}
-        update_store("codex_cli", {"checked_at": checked_at, "checked_epoch": clock(), "snapshot": snapshot})
+        remember("codex_cli", {"checked_at": checked_at, "checked_epoch": clock(), "snapshot": snapshot})
         return snapshot
 
 
@@ -193,7 +214,7 @@ def claude_login(*, refresh=False, clock=time.time) -> dict:
         login = {"installed": exc.code != "claude_missing", "logged_in": False, "auth_method": None,
                  "subscription": None, "api_provider": None, "cli_version": None, "version_supported": False,
                  "error": exc.code, "checked_at": checked_at}
-    update_store("claude_code", {"login": login, "login_epoch": clock()})
+    remember("claude_code", {"login": login, "login_epoch": clock()})
     return login
 
 
@@ -226,13 +247,14 @@ def claude_quota(*, refresh=False, clock=time.time) -> dict:
     block = None if extra else claude_quota_state(clock=clock)
     # A login with another API provider (Bedrock, Vertex, Foundry) would not run on the subscription (review 2026-11-14).
     first_party = login.get("api_provider") in FIRST_PARTY
-    usable = (bool(login.get("logged_in")) and login.get("auth_method") == "claude.ai" and first_party
+    subscribed = subscription_login(login.get("auth_method"))
+    usable = (bool(login.get("logged_in")) and subscribed and first_party
               and bool(login.get("version_supported")))
     if usable:
         reason = (block.get("reason") or "unclear_limit") if block else None
     elif login.get("error"):
         reason = login["error"]
-    elif login.get("logged_in") and (login.get("auth_method") != "claude.ai" or not first_party):
+    elif login.get("logged_in") and (not subscribed or not first_party):
         reason = "subscription_required"
     elif login.get("logged_in"):
         reason = "unsupported_version"
@@ -391,8 +413,13 @@ def describe_snapshot(provider, snapshot) -> str:
 
 
 def choose_subscription(settings, candidates: dict, *, prefer="codex_cli", exclude=(), refresh=False,
-                        clock=time.time) -> dict:
-    """The preferred subscription while it is available, else the other one, else pause naming the earliest reset."""
+                        refused=None, unfit=(), clock=time.time) -> dict:
+    """The preferred subscription while it is available, else the other one, else pause naming the earliest reset.
+
+    ``refused`` maps a provider this call was just refused by to the reset its error named. With extra usage on, the
+    store's block is passed over and Claude's snapshot reads as ready, so that reset was lost and the run waited for
+    Codex's, days later (review 2026-12-23). ``unfit`` names providers this call's prompt does not fit: their reset
+    changes nothing for it."""
     order = [prefer] + [provider for provider in candidates if provider != prefer]
     snapshots = {}
 
@@ -412,6 +439,10 @@ def choose_subscription(settings, candidates: dict, *, prefer="codex_cli", exclu
         snapshot = codex_quota(settings, refresh=fresh, clock=clock) if provider == "codex_cli" else \
             claude_quota(refresh=fresh, clock=clock)
         snapshot = with_unavailable(provider, snapshot, clock=clock)
+        until = parse_iso((refused or {}).get(provider))
+        if until is not None and until.timestamp() > clock() and snapshot.get("available"):
+            snapshot = {**snapshot, "available": False, "blocked_until": until.isoformat(),
+                        "resets_at": until.isoformat(), "reason": "unclear_limit"}
         snapshots[provider] = snapshot
         if provider in exclude or not snapshot.get("available"):
             continue
@@ -425,7 +456,7 @@ def choose_subscription(settings, candidates: dict, *, prefer="codex_cli", exclu
                        " ".join(describe_snapshot(name, snapshots[name]) + "." for name in order if name in snapshots),
                        code="subscription_required", status="blocked", details={"snapshots": snapshots})
     resets = sorted((parse_iso(snapshot.get("resets_at")), name) for name, snapshot in snapshots.items()
-                    if snapshot.get("usable") and parse_iso(snapshot.get("resets_at")))
+                    if snapshot.get("usable") and name not in unfit and parse_iso(snapshot.get("resets_at")))
     earliest = resets[0] if resets else None
     message = "Kein Abo hat gerade Kontingent. " + " ".join(
         describe_snapshot(name, snapshots[name]) + "." for name in order if name in snapshots)

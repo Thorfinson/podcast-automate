@@ -2,7 +2,7 @@
 title: Business logic
 doc_type: business-logic
 status: current
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-23
 covers:
   - src/podcast_automate/provider_pool.py
   - src/podcast_automate/subscriptions.py
@@ -40,7 +40,9 @@ commands: [PRODUCT](PRODUCT.md#commands)).
 | `episode_audio` | `pla audio <project> --episode ep_001 --approve-audio` | recording, assembly, check and export of one episode |
 
 - There is no overall `run` command; the Studio starts the run kinds one after another.
-- `pla doctor` checks the local prerequisites, the CLI logins and the audio backend before a first run.
+- `pla doctor` checks the local prerequisites, the CLI logins and the audio backend before a first run. An installation
+  is ready only when it can also write scripts, which takes Claude Code on a Claude subscription or on your Anthropic key
+  (check `story_writer`); research and planning work with Codex or OpenRouter alone.
 - `research` and `script` end at the quality report, without audio approval. A script run without `--episode`
   handles all planned episodes; `--episode ep_001` pulls one script forward for editorial reading. A new `script`
   call plans anew; `resume` keeps the stored plan and the valid drafts. The Studio plans in one run and writes the
@@ -68,9 +70,11 @@ Presets, default models and minimum CLI versions: [PRODUCT](PRODUCT.md#providers
 - Subscription quotas apply to automated calls too. Finished stage results are saved; an exhausted quota pauses the
   run with `waiting_for_quota`, never producing incomplete final results or switching automatically to a paid API.
   Retries after technical or validation failures are bounded.
-- Paid Codex credits are never used automatically (`credits` is ignored). Codex has quota when no window is at
-  100 %, no `rateLimitReachedType` is set, no spend control is reached and ordinary usage is allowed
-  (`subscriptions.normalize_codex_limits`).
+- The rule `auto` never counts paid Codex credits as quota (`credits` is ignored). Codex has quota when no window of the
+  account's own limit (`codex`) is at 100 %, no `rateLimitReachedType` is set, no spend control is reached and ordinary
+  usage is allowed (`subscriptions.normalize_codex_limits`); a spent meter of another model beside it stops nothing. With
+  several windows spent, Codex is out until the latest of their resets. A fixed Codex choice asks for no quota before a
+  call; whether Codex itself then goes on with credits you bought is Codex's own setting, not the Studio's.
 - Changing the provider is an explicit decision: the rule `auto` or an
   [explicit switch](#switching-a-job-to-another-provider).
 
@@ -104,7 +108,8 @@ It is its own provider, so no rule written for the subscription `claude_code` ap
   limit never blocks the subscription.
 - Every run on it needs a [money limit](#money-limit).
 - A script run on it also runs the story agent's sessions on the key: each is billed, counts against the money limit
-  and stops at `story_agent.SESSION_BUDGET_USD` = 40 USD (`--max-budget-usd`); on every other text provider the
+  and stops at `story_agent.SESSION_BUDGET_USD` = 40 USD (`--max-budget-usd`), or at the money left; on every other text
+  provider the
   sessions use the Claude subscription ([SCRIPTS](SCRIPTS.md#calls-and-access); why: D-184).
 - Stops: `anthropic_rate_limit` pauses with `waiting_for_quota` and the Studio resumes it like a quota pause;
   `anthropic_credits` (no credit left) also pauses with `waiting_for_quota`, but is never resumed automatically,
@@ -134,7 +139,8 @@ It is its own provider, so no rule written for the subscription `claude_code` ap
   (`subscriptions.record_claude_success`). (why: D-030)
 - **Extra usage for Claude.** With the extra-usage switch on ([Studio settings](CONFIGURATION.md#studio-settings),
   `subscriptions.claude_extra_usage`), every call tries Claude despite a stored block; a refusal costs one failed
-  attempt, then the run moves to Codex or pauses as usual. (why: D-031)
+  attempt, then the run moves to Codex or pauses until the earlier of both resets, Claude's as the refusal named it.
+  (why: D-031)
 
 ### An unusable subscription under `auto`
 
@@ -258,8 +264,8 @@ Rules of a switch (why: D-024):
   output, a failed provider turn) keeps its charge. A research call refused for a missing OpenRouter key before any
   request is not charged and does not count against the call limit.
 - **Stop job** („Auftrag anhalten“) ends the worker hard; its open calls keep their reservation until `resume`
-  releases each that left neither an answer nor a charged failure, in research and script runs alike
-  (`research.reconcile_budget`).
+  releases each that left neither an answer nor a charged failure, in research and script runs alike, a search through
+  Perplexity stopped while it was still planned included (`research.reconcile_budget`).
 - The short status reports have their own counter outside the production budget
   ([STUDIO](STUDIO.md#progress-and-telemetry)).
 - The editorial conversation has its own persistent call limit: the project's `research_limits.model_calls`, or a
@@ -381,19 +387,30 @@ USD (why: D-146, D-148, D-151):
   search needs no limit.
 - **Stops.** Before every billed call `research.reserve_call` checks the limit: without one the run stops with
   `cost_limit_required`, once the money spent has reached it with `cost_limit_reached`, both `blocked` and before the
-  call is charged; the state so far stays saved. A call already running may overshoot the limit by its own cost; in
-  parallel mode up to five calls run at once (`execution.MAX_PARALLEL_TEXT`; see V-32). The Studio refuses a billed
+  call is charged; the state so far stays saved.
+- **The money left caps each call.** A `claude_api` call gets the lower of its cap (12 USD) and what the limit has left.
+  A story session gets the lower of 40 USD and what is left after the sessions running beside it
+  (`research.session_money`), and does not start with less than 16 USD left (`cost_estimate.SESSION_FLOOR_USD`; nine of
+  ten measured sessions needed more): the run then stops with `cost_limit_reached` before it spends on a session that
+  would be cut. What remains of an overshoot: the CLI checks the cap after a model turn, calls running side by side (up
+  to five, `execution.MAX_PARALLEL_TEXT`) each see the same rest, and OpenRouter takes no cap per call (see V-32).
+- **Before a worker starts.** The Studio refuses a billed
   action (chat, plan, script, revision, research on `claude_api`, expression tags, companion kit; with the Perplexity
   search also research, plan, script and revision on any text model) without a limit before a worker starts.
 - **Counting per attempt.** Every billed attempt leaves a row in `calls/call_NNN/billing.json` (`started`, then
   `priced`, `unpriced` or `free`); a repeat after a stall or a wrong format, a rejected answer and a cut answer cost
   money too. A search through Perplexity adds one row per search request at `web_search.USD_PER_REQUEST` (0.005 USD),
-  and the rows of its query-planning step count with its call. `research.settle_call` adds a call's rows to `budget.json` once (`billed_usd`, `priced_attempts`,
-  `estimated_usd`, `unpriced_attempts`, `settled`). An attempt without a reported cost (time limit, stall, killed
-  worker) counts at the run's mean per priced attempt, before the first one at the higher measured value of its model
-  (`cost_estimate.fallback_usd`). The mean counts model attempts only (`model_billed_usd`): Perplexity requests stay
-  out of it, and a request without a reported price counts at 0.005 USD (why: D-216). A refunded call returns its
-  call, not its money. On resume `research.reconcile_budget` settles what a killed worker left. A subscription run's
+  and the rows of its query-planning step count with its call. `research.settle_call` adds a call's rows to
+  `budget.json` once (`billed_usd`, `priced_attempts`, `estimated_usd`, `unpriced_attempts`, `settled`). An attempt
+  without a reported cost (time limit, stall, killed worker, a CLI on the key that died without its result line) counts
+  at the run's mean per priced attempt, before the first one at the higher measured value of its model
+  (`cost_estimate.fallback_usd`). The mean counts model attempts only (`model_billed_usd`): Perplexity requests stay out
+  of it, and a request without a reported price counts at 0.005 USD (why: D-216). A story session has its own figure,
+  `cost_estimate.SESSION_USD` = 23.5 USD, the mean of the 70 sessions measured on 2026-12-23 (lowest 10.1, median 23.1,
+  highest 37.3): a stopped or timed-out session counts at it, at most at the cap it was given, and no session enters the
+  mean of the other calls. Until then a stopped session counted at that mean, 0.05 USD on Haiku, and every stop and
+  resume bought another one. Money a budget has recorded before is never recalculated. A refunded call returns its call,
+  not its money. On resume `research.reconcile_budget` settles what a killed worker left. A subscription run's
   `budget.json` gets none of these keys.
 - **No billable model counts at 0 USD** (why: D-234). A model the table below does not measure is valued high
   (`cost_estimate.assumed_usd`): Haiku 5.5 at Sonnet 5.5's value, an upper bound, since its tokens cost a twentieth of
@@ -415,7 +432,8 @@ USD (why: D-146, D-148, D-151):
   limit.
 - **Projection.** The projections of a billed run (a research run's budget projection in its question state and its
   plan projection, a script run's `budget_projection.json`) gain a `cost` block (`cost_estimate.cost_view`): limit,
-  spent, money per call and its origin, expected remaining and total, unpriced attempts. The money per call comes from
+  spent, money per call and its origin, expected remaining and total, unpriced attempts, and for a `claude_api` script
+  run the story sessions still to come at their own figure (`sessions`, `per_session_usd`). The money per call comes from
   the run's own mean after ten priced attempts, else the project's last completed run of the same kind and model
   (subscription runs count, since Claude Code reports their value at API prices), else the table below, else the
   assumed value above (origin `assumed`, until 14 November 2026 `unknown`). It is a hint; only the limit stops a run.
@@ -463,9 +481,11 @@ same.
   field still validate.
 - The run uses the higher of its own receipt and the project's current limit (`run_budget.effective_limits`). A
   receipt of another run or input hash, or an unreadable one, stops the run with `invalid_budget_approval`.
-- In the Studio the stop cards "Money limit missing" („Kostengrenze fehlt“) and "Money limit reached" („Kostengrenze erreicht“) suggest a money limit: the larger of
-  1.5 times the limit and 1.25 times the money spent, or without a limit the larger of 10 USD and twice the money
-  spent ([STUDIO](STUDIO.md#stop-reasons)).
+- In the Studio the stop cards "Money limit missing" („Kostengrenze fehlt“) and "Money limit reached" („Kostengrenze
+  erreicht“) suggest a money limit: the larger of 1.5 times the limit and 1.25 times the money spent, or without a limit
+  the larger of 10 USD and twice the money spent, and never below the money spent plus what the projection expects the
+  rest to cost (`budget_projection.cost.expected_remaining_usd`), so one approval is enough. A run without a projection
+  keeps the first figure ([STUDIO](STUDIO.md#stop-reasons)).
 
 ### Pre-approvals
 
@@ -519,14 +539,13 @@ Regenbogen?“ or "How does a rainbow form?" (`trial.TRIAL_TOPICS`); the languag
 - The 20-minute cap is applied again on every save of the brief and every applied proposal of the editorial partner
   (unset means 20, otherwise at most 20), and a save cannot drop the trial flag. Until 14 November 2026 a proposal
   could lift a trial to 180 minutes. (why: D-240)
-- Why these values: the completed runs measured 16.4 to 23.4 calls per sub-question, so three take up to about 70,
-  and discovery, planning, an advisor call and the closing calls about 15 more; 110 leaves a margin above that. The
-  same limit carries the script work of the one episode: at least eight calls (the table of contents, six for the
-  episode, the series review), and the writing prompt's completed script runs took 31 to 42.5 calls per episode
-  (2026-10-02). 45 USD covers each run of a trial on Sonnet 5.5 at the [measured rates](#money-limit): research about
-  85 calls at 0.37 USD, the writing prompt's script run about 44 calls at 0.83 USD. On Opus 5.5 a run may reach it and
-  stops with `cost_limit_reached`; so may a script run on `claude_api`, whose story agent session is billed to the key
-  too (Asimov v2 ep_007's session reported 12.39 USD). Whether a trial ends within its limits is open (see V-48).
+- Why these values: the completed runs measured 16.4 to 23.4 calls per sub-question, so three take up to about 70, and
+  discovery, planning, an advisor call and the closing calls about 15 more; 110 leaves a margin above that. The same
+  limit carries the script work of the one episode: at least eight calls (the table of contents, six for the episode,
+  the series review), and the writing prompt's completed script runs took 31 to 42.5 calls per episode (2026-10-02). 45
+  USD covers each run of a trial on Sonnet 5.5 at the [measured rates](#money-limit): research about 85 calls at 0.37
+  USD, a script run on `claude_api` one story session at about 23.5 USD beside some twenty calls at 0.83 USD. On Opus
+  5.5 a run may reach it and stops with `cost_limit_reached`. Whether a trial ends within its limits is open (see V-48).
 
 ## Human approvals
 
@@ -575,8 +594,10 @@ Only a finished draft can be revised or approved. An interrupted planning grants
 - The approval of a whole run covers its automatically reviewed scripts and bounded repairs. Before each rendering the
   current quality checks and the approved input hashes are logged; automatic text corrections within the run need
   passed checks again.
-- A manual change to inputs or production configuration needs a new audio approval. Merely resuming an unchanged run
-  keeps its approval; an interrupted audio run still needs its matching approval.
+- A manual change to inputs or production configuration needs a new audio approval. The run and call limits do not
+  belong to it (`storage.approval_hash`): saving other research limits or another time limit of a model call keeps a
+  waiting approval, while a changed sound setting of local Qwen ends it. Merely resuming an unchanged run keeps its
+  approval; an interrupted audio run still needs its matching approval.
 - A recording binds its script run's own research run (completed, with its own outputs intact), not the project's
   newest research, so new focus questions or a new research run do not keep a published episode from being recorded
   again (the user's decision of 2026-11-14; why: D-230).

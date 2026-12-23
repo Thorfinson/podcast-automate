@@ -260,6 +260,16 @@ class OpenRouterTests(unittest.TestCase):
         self.assertEqual((caught.exception.details["billed_usd"], "billed_unknown" in caught.exception.details),
                          (0.002, False))
 
+    def test_a_silent_connection_ends_at_the_stall_limit_not_at_the_calls(self):
+        """Review 2026-12-23: the socket waited as long as the whole call might take, so a server that fell silent held a
+        call of 30 minutes for up to an hour."""
+        for seconds, silence in ((1800, 600), (7, 7)):
+            adapter = OpenRouterAdapter(RuntimeSettings(text_timeout_seconds=seconds), model="vendor/test-model", api_key=KEY)
+            with patch("podcast_automate.openrouter.build_opener") as opener, self.assertRaises(AppError):
+                opener.return_value.open.side_effect = TimeoutError()
+                adapter.structured("Explain this topic.", Reply, self.root / "silent", prompt_version="test")
+            self.assertEqual(opener.return_value.open.call_args.kwargs["timeout"], silence)
+
     def test_an_emoji_split_over_two_chunks_is_joined_and_half_of_one_replaced(self):
         """Review 2026-11-14: a stream that splits a character's two UTF-16 halves over two chunks left two lone
         surrogates in the answer; it validated, and writing response.json then failed after the paid call."""

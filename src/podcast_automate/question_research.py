@@ -47,8 +47,8 @@ from .question_answering import (ACCESS_GAP_READER, STORY_GENERATION, TaskResear
 from .trial import plan_cap
 from .question_budget import (SOURCE_LABELS, affordable_tasks, budget_projection, content_tasks,
                               expected_calls_per_task, plan_projection, plan_review_message, run_timings)
-from .question_dependencies import (changed_prerequisites, gatekeepers, invalidate_dependents, ordered_tasks,
-                                    prerequisite_met, prerequisite_refs, prerequisites_current, revalidate)
+from .question_dependencies import (changed_prerequisites, gatekeepers, ordered_tasks, outdated_dependents,
+                                    prerequisite_met, prerequisite_refs, revalidate)
 from .question_scope import SCOPE_INSTRUCTIONS, QuestionScopeReview, pending_task, scoped_plan
 from .question_sources import restore_attempts
 from .question_synthesis import PROMPT_GENERATION, SynthesisMixin
@@ -60,7 +60,7 @@ from .research_ledger import (CALL_VERSION, VERSION, bootstrap_legacy, check_sou
 from .research_advisor import (ADVICE_VERSION, BlockAdvice, advice_history, advice_request, automatic_retry, block_key,
                                retry_feedback)
 from .research_models import ResearchDiscovery, ResearchDossier
-from .research_patches import cached_call
+from .research_patches import cached_call, retire_stale_receipt
 from .research_quality import quality_brief, requirements_for
 from .research_reader import SourceReader
 from .research_tasks import AnswerReview, QuestionAnswer, QuestionPlan
@@ -207,6 +207,9 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
         self.held = threading.local()
         # Set by the first failing worker: the others finish their current call and stop at the next step.
         self.stopping = threading.Event()
+        # The addresses a web search of this process is downloading right now, each with the event that ends that
+        # search (question_answering.web_search).
+        self.fetching = {}
 
     @contextmanager
     def guarded(self):
@@ -289,41 +292,66 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
             self.save(activity)
 
     def set_index(self, index):
-        self.index = index
         signature = digest(index.model_dump())
+        if self.reader is not None and signature == self.state.get("index_hash"):
+            return  # the same sources and failures: the reader stands, and counting a large corpus takes seconds
+        self.index = index
         save_index(self.root, self.work.name, self.folder / "indexes" / f"{signature}.json", index)
         self.state["index_hash"] = signature
-        self.reader = SourceReader(index)
+        self.reader = SourceReader(index, self.reader)
 
     def adopt_provided_works(self):
         """Works the editor provided since the last pass (provided_works): read into this run's index as the
         published works they are, and each blocked question they were provided for takes them up in a new attempt.
-        A work that cannot be read is recorded with its reason and not tried again. Returns the reopened tasks."""
+        A work that cannot be read is recorded with its reason and not tried again. Returns the reopened tasks.
+
+        A work is read once and taken up once per question: ``tasks`` of its record names the questions it reached.
+        Before (review 2026-12-23), a work was adopted once at all, so the same file provided for a second blocked
+        question later never reopened that one."""
         rows = provided_works.inventory(self.root)
         with self.guarded():
-            adopted = self.state.get("provided_works", {})
-            new = [row for row in rows if row["id"] not in adopted]
-            if not new:
-                return []
+            adopted = {key: dict(value) for key, value in self.state.get("provided_works", {}).items()}
             sources, reopened = list(self.index.sources), []
-            for row in new:
-                try:
-                    document, _ = import_source(provided_works.candidate(row), self.root, self.work.name,
-                                                local=provided_works.work_path(self.root, row), citation=row["citation"])
-                except (AppError, OSError, ValueError) as exc:
-                    adopted[row["id"]] = {"error": str(exc), "at": now()}
+
+            def waiting(task_id):
+                task = self.state["tasks"].get(task_id)
+                return (task and task["status"] == "blocked" and not task.get("accepted_gap")
+                        and task.get("outcome") != "prerequisite_block")
+            for row in rows:
+                record = adopted.get(row["id"])
+                if record is None:
+                    try:
+                        document, _ = import_source(provided_works.candidate(row), self.root, self.work.name,
+                                                    local=provided_works.work_path(self.root, row), citation=row["citation"])
+                    except (AppError, OSError, ValueError) as exc:
+                        adopted[row["id"]] = {"error": str(exc), "at": now()}
+                        continue
+                    record = adopted[row["id"]] = {"source_id": document.id, "at": now(), "tasks": []}
+                    known = next((n for n, source in enumerate(sources) if source.id == document.id), None)
+                    if known is None:
+                        sources.append(document)
+                    elif sources[known].text_hash == document.text_hash and sources[known].citation != document.citation:
+                        # The same file with a corrected citation: the passages and their ids stay.
+                        sources[known] = document
+                if "source_id" not in record:
                     continue
-                if all(source.id != document.id for source in sources):
-                    sources.append(document)
-                adopted[row["id"]] = {"source_id": document.id, "at": now()}
-                for task_id in row.get("tasks", []):
-                    task = self.state["tasks"].get(task_id)
-                    if (task and task["status"] == "blocked" and not task.get("accepted_gap")
-                            and task.get("outcome") != "prerequisite_block"):
-                        self.reopen_task(task, activity="Bereitgestelltes Werk wird gelesen", provided_work=row["id"],
-                                         feedback=[f"The editor provided a copy of {row['citation']} as source {document.id}. "
-                                                   "Read it first: it is the published work itself, not a note."])
+                if "tasks" not in record:
+                    # Adopted before the questions were recorded. Only a blocked question no provided work ever gave an
+                    # attempt was passed over; every other has had its attempt or got by without one.
+                    record["tasks"] = [t for t in row.get("tasks", [])
+                                       if not (waiting(t) and not self.state["tasks"][t].get("provided_work"))]
+                joined = [t for t in row.get("tasks", []) if t not in record["tasks"]]
+                for task_id in joined:
+                    if waiting(task_id):
+                        self.reopen_task(self.state["tasks"][task_id], activity="Bereitgestelltes Werk wird gelesen",
+                                         provided_work=row["id"],
+                                         feedback=[f"The editor provided a copy of {row['citation']} as source "
+                                                   f"{record['source_id']}. Read it first: it is the published work "
+                                                   "itself, not a note."])
                         reopened.append(task_id)
+                record["tasks"] = sorted({*record["tasks"], *joined})
+            if adopted == self.state.get("provided_works", {}):
+                return []
             self.state["provided_works"] = adopted
             self.set_index(self.index.model_copy(update={"sources": sources}))
             if reopened:
@@ -430,11 +458,14 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
 
     def reopen_task(self, row, *, activity, feedback, **fields):
         """A blocked task returns to research with a fresh recovery ladder and the allowance of a new
-        question on top of what it used. The caller holds the ledger lock."""
+        question on top of what it used. The caller holds the ledger lock.
+
+        ``step`` counts on (its folders are numbered by it), so the steps a new question may take come on top of the
+        ones used. Before (review 2026-12-23), every attempt also kept what the attempts before it had left over."""
         limits = self.state["limits"]
         row.update(status="researching", pending=None, outcome=None, reason="", no_progress=0, fallbacks=0,
                    answer_locked=False, auto_stop=None, revise_only=False,
-                   extra_steps=row.get("extra_steps", 0) + limits["steps_per_question"],
+                   extra_steps=row["step"],
                    extra_web_attempts=row.get("extra_web_attempts", 0) + limits["web_attempts"],
                    pass_web_start=row.get("web_attempts", 0),
                    activity=activity, feedback=feedback, **fields)
@@ -602,8 +633,10 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
         limits = {"sources": {"used": len(self.attempts), "limit": self.limits().sources},
                   "search_rounds": {"used": rounds, "limit": self.limits().search_rounds},
                   "model_calls": {"used": counts.get("model_calls", 0), "limit": self.limits().model_calls}}
-        failures = [*self.index.failures, *(f for receipt in row.get("search_receipts", [])
-                                            for f in receipt.get("retrieval_failures", []))]
+        # The index holds the failure of every search; receipts written before 2026-12-23 repeat them all.
+        failures = list(self.index.failures)
+        failures += [f for receipt in row.get("search_receipts", []) for f in receipt.get("retrieval_failures", [])
+                     if f not in failures]
         prompt = (TERMINOLOGY + instructions("block_advice") + "\n" +
                   json.dumps(advice_request(spec, row, self.index.sources, failures, limits, web_search=search),
                              ensure_ascii=False, default=str))
@@ -699,13 +732,13 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
             errors = [str(exc)]
         return errors
 
-    def revalidate_on_resume(self, stale, rechecks):
+    def revalidate_answers(self, stale, rechecks=None):
         """Send back verified answers whose prerequisites changed (``stale``) or that today's checks no longer pass
-        (``rechecks``: task id to its errors), and with them every verified answer that builds on one of them,
-        however indirectly (invalidate_dependents). Before (2026-10-02), a dependent of a revalidated answer stayed
-        verified against the old answer of its prerequisite, and nothing checked it again once that re-verified."""
+        (``rechecks``: task id to its errors). What builds on one of them follows when that one ends with another
+        answer (recheck_dependents), level by level through a chain."""
         rows = self.state["tasks"]
         specs = {task["id"]: task for task in self.state["plan"]["tasks"]}
+        rechecks = rechecks or {}
         for task_id in stale:
             # Scoped by the passages of the prerequisites whose answers changed since its verification.
             changed = changed_prerequisites(specs[task_id].get("depends_on", []), self.state, rows[task_id].get("verification"))
@@ -718,12 +751,23 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
         changed = self.plan_order([*stale, *rechecks])
         if not changed:
             return
-        affected = invalidate_dependents(self.state, changed)
-        self.state["dirty_tasks"] = self.plan_order([*self.state.get("dirty_tasks", []), *affected])
+        self.state["dirty_tasks"] = self.plan_order([*self.state.get("dirty_tasks", []), *changed])
         if self.state["phase"] in {"synthesis", "audit", "completed"}:
             # This audit round's receipts answered the old answers: the dossier is made again in a round of its own,
             # as after an audit's reopening.
             self.state.update(phase="questions", audit_round=self.state["audit_round"] + 1)
+
+    def recheck_dependents(self):
+        """The verified answers whose prerequisites ended with another answer go back to be checked against it
+        (question_dependencies.outdated_dependents). Asked after every pass, so no dossier rests on an answer
+        checked against an old one. Returns their ids."""
+        with self.guarded():
+            tasks = QuestionPlan.model_validate(self.state["plan"]).tasks
+            stale = outdated_dependents(tasks, self.state)
+            if stale:
+                self.revalidate_answers(stale)
+                self.save("Antworten, deren Voraussetzung sich geändert hat, werden gegen sie nachgeprüft")
+            return stale
 
     def initialise(self, discovery, index, dossier, context):
         binding = digest({"brief": quality_brief(self.config), "questions": [q.model_dump() for q in discovery.questions],
@@ -740,8 +784,9 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
             self.reader = SourceReader(self.index)
             self.attempts = restore_attempts(self.folder, self.index)
             unstarted = all(row["status"] not in {"verified", "blocked"} for row in self.state["tasks"].values())
-            stale, rechecks = [], {}
-            for task in QuestionPlan.model_validate(self.state["plan"]).tasks:
+            rechecks = {}
+            tasks = QuestionPlan.model_validate(self.state["plan"]).tasks
+            for task in tasks:
                 row = self.state["tasks"][task.id]
                 if row["status"] != "verified":
                     continue
@@ -756,14 +801,12 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
                     # since. The answer is checked again under them, as a changed prerequisite sends it back below.
                     # Before (2026-10-02), every later tightening stopped each run on its next resume for good.
                     rechecks[task.id] = errors
-                    continue
-                if self.state.get("evidence_version") == EVIDENCE_VERSION:
-                    if not prerequisites_current(task, self.state, verification):
-                        # A prerequisite was reworked after this answer was verified: the answer is checked against it
-                        # again, as invalidate_dependents does. Before, the resume stopped for good (Ontologies,
-                        # 2026-10-02: t53, noted after its reworks, kept an answer checked against t52's old answer).
-                        stale.append(task.id)
-            self.revalidate_on_resume(stale, rechecks)
+            # A prerequisite was reworked after an answer was verified: the answer is checked against it again, as
+            # after every pass. Before, the resume stopped for good (Ontologies, 2026-10-02: t53, noted after its
+            # reworks, kept an answer checked against t52's old answer).
+            stale = [tid for tid in outdated_dependents(tasks, self.state) if tid not in rechecks] \
+                if self.state.get("evidence_version") == EVIDENCE_VERSION else []
+            self.revalidate_answers(stale, rechecks)
             if self.state["phase"] == "completed" and self.open_tasks():
                 # Completed with questions still open (Transformer, 2026-10-02: two rows still researching): they are
                 # answered first, and the dossier is made again in an audit round of its own.
@@ -783,7 +826,7 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
                 for row in self.state["tasks"].values():
                     if row.get("answer"):
                         row["legacy_verification"] = row.get("verification")
-                        row.update(draft_answer=row["answer"], answer=None, status="researching", step=0,
+                        row.update(draft_answer=row["answer"], answer=None, status="researching", step=0, extra_steps=0,
                                    pending=None, no_progress=0, fallbacks=0,
                                    feedback=["Retain this answer and add explicit claim contracts for the stronger evidence review."])
                     row["dependency_revision"] = row.get("dependency_revision", 0) + 1
@@ -974,6 +1017,11 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
             within_cap(candidate, final, max_tasks)
             spread(candidate, final)
 
+        # Nothing is bound to a plan or a scope review before the ledger holds the plan: a run paused between them (quota)
+        # and resumed after an update that changed one of their prompts plans again. Before (review 2026-12-23), every
+        # resume stopped with invalid_research_checkpoint and only a new run helped.
+        if retire_stale_receipt(self.folder, "plan" + suffix, QuestionPlan, prompt):
+            self.progress("Der Rechercheplan wird nach einer Aktualisierung neu angefragt")
         # ".deps": the plan prompt that sets prerequisites only for content (2026-09-30); ".story": the story rule.
         plan = self.call(self.folder, "plan" + suffix, QuestionPlan, prompt, validate=check_plan,
                          tag=".deps" + (".story" if story else ""))
@@ -996,8 +1044,10 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
                 # A split may not push the plan past the cap; a plan already above it is not the reviewer's to shrink.
                 within_cap(candidate, final, max(max_tasks, len(current.tasks)) if max_tasks else None)
 
-            review = self.call(self.folder, f"scope_{attempt}" + suffix, QuestionScopeReview,
-                scope_prompt + "\n" + json.dumps(payload, ensure_ascii=False), validate=check_scope)
+            scope_prompt += "\n" + json.dumps(payload, ensure_ascii=False)
+            retire_stale_receipt(self.folder, f"scope_{attempt}" + suffix, QuestionScopeReview, scope_prompt)
+            review = self.call(self.folder, f"scope_{attempt}" + suffix, QuestionScopeReview, scope_prompt,
+                               validate=check_scope)
             candidate, splits = scoped_plan(plan, review)
             validate_plan(candidate, self.config, discovery, dossier, gaps)
             # A second pass that still splits a few tasks has nearly converged: its splits are adopted, within the task
@@ -1109,8 +1159,13 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
     def run(self, discovery, index, dossier=None, context=()):
         self.initialise(discovery, index, dossier, context)
         self.review_plan()
-        self.reopen_unsearched()
+        # The editor's decisions come before the search a blocked question is still owed: an accepted gap was searched
+        # once more, and a requested attempt lost its hint to that search (review 2026-12-23).
         self.adopt_retries()
+        self.adopt_accepted_gaps()
+        self.adopt_access_gaps()
+        self.adopt_provided_works()
+        self.reopen_unsearched()
         while True:
             self.adopt_accepted_gaps()
             # The editor's decisions on blocked questions first: an access gap or a provided work reopens its question,
@@ -1123,10 +1178,13 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
             # A rework that ended blocked gets its verified answer back at once, with the objection noted as a limit,
             # instead of stopping the run once and restoring it on resume (keep_spent_answers, 2026-10-02).
             self.keep_spent_answers()
-            if self.release_ready():
+            # What builds on a question that ended with another answer is checked against it now, a kept answer
+            # included. Before (review 2026-12-23), a kept answer sent back here stopped the run with
+            # research_questions_open and waited for a resume.
+            if self.release_ready() or self.recheck_dependents():
                 continue
-            if self.residual():
-                self.settle_residual()
+            if self.residual() and self.settle_residual() and self.recheck_dependents():
+                continue
             blocked = [r for r in public_ledger(self.state)["questions"] if r["status"] == "blocked" and not r["accepted_gap"]]
             if self.residual():
                 # Finishing with residual objections: a question blocked only because its reworks are spent
@@ -1150,8 +1208,7 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
                     report = self.tolerate(dossier, review, report, finish=finish)
                 else:
                     reopened, newly_blocked = self.reopen(dossier, review, report)
-                    # A routing that reopened nothing may still have sent dependents back for revalidation
-                    # (invalidate_dependents): they are answered again before anything is finished.
+                    # Whatever is open is answered before anything is finished, also where the routing reopened nothing.
                     if reopened or newly_blocked or self.open_tasks():
                         continue
                     # Every objection targets an explicitly accepted gap or was routed as an unsupported demand

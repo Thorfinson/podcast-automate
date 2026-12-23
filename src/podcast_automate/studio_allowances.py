@@ -9,12 +9,13 @@ the stop card's button writes, records the use in ``studio/allowance_log.json`` 
 """
 from __future__ import annotations
 
+import json
 import math
 
 from . import studio_settings
 from .errors import AppError
 from .models import now
-from .storage import load_project, write_json
+from .storage import load_project, read_text, write_json
 from .storage import read_optional_json as read
 
 FRESH_ATTEMPT_CHOICES = (0, 1, 2, 3)
@@ -73,9 +74,22 @@ def allowance_log(root):
     return rows if isinstance(rows, list) else []
 
 
-def used(root, run_id):
-    """What the allowances already gave this run."""
-    rows = [row for row in allowance_log(root) if row.get("run_id") == run_id and not row.get("skipped")]
+def saved_log(root):
+    """allowance_log for a decision or a rewrite: a file that is there but cannot be read refuses (OSError or
+    ValueError) instead of counting as empty. Read as empty, it gave a run its allowances a second time, and the
+    rewrite then lost the history (review 2026-12-23)."""
+    path = root / "studio/allowance_log.json"
+    if not path.is_file():
+        return []
+    rows = json.loads(read_text(path))
+    if not isinstance(rows, list):
+        raise ValueError("allowance_log.json is not a list")
+    return rows
+
+
+def used(root, run_id, log=None):
+    """What the allowances already gave this run, by ``log`` or the file."""
+    rows = [row for row in (allowance_log(root) if log is None else log) if row.get("run_id") == run_id and not row.get("skipped")]
     return {"fresh_attempts": sum(1 for row in rows if row.get("kind") == "fresh_attempts"),
             "extra_calls": sum(row.get("extra_calls", 0) for row in rows if row.get("kind") == "model_calls")}
 
@@ -108,15 +122,16 @@ def current_limit(root, run_id):
     return effective_limits(work, load_project(root).research_limits, manifest.input_hash).model_calls
 
 
-def pending(root, job, code):
+def pending(root, job, code, log=None):
     """The allowance the scheduler will apply to this stopped job, as ``{"kind", ...}``, or None."""
+    log = allowance_log(root) if log is None else log
     run = (job or {}).get("run") or {}
     run_id, kind = run.get("run_id"), run.get("kind")
     if (job or {}).get("status") != "blocked" or not run_id or kind not in {"script", "research"}:
         return None
-    if any(row.get("job_id") == job.get("id") for row in allowance_log(root)):
+    if any(row.get("job_id") == job.get("id") for row in log):
         return None  # applied once already, or found not to apply
-    allowed, spent = allowances(root), used(root, run_id)
+    allowed, spent = allowances(root), used(root, run_id, log)
     if code in BUDGET_CODES:
         progress = job.get("progress") or {}
         if code == "research_budget_exhausted" and int(progress.get("model_calls") or 0) < int(progress.get("model_call_limit") or 0):
@@ -137,9 +152,11 @@ def pending(root, job, code):
 
 
 def apply(root, job, code):
-    """Write the approval an allowance gives this stopped job and record it. True when the run may resume."""
+    """Write the approval an allowance gives this stopped job and record it. True when the run may resume. Without
+    its log it cannot count what the run already got, so nothing is granted then (saved_log raises)."""
     from .run_budget import approve_fresh_attempts, approve_model_call_limit
-    action = pending(root, job, code)
+    log = saved_log(root)
+    action = pending(root, job, code, log)
     if action is None:
         return False
     run_id = job["run"]["run_id"]
@@ -155,7 +172,7 @@ def apply(root, job, code):
     except AppError as exc:
         # Nothing to grant here (for instance no step spent its attempts): the stop stays the user's.
         row.update(skipped=True, reason=str(exc)[:300])
-    write_json(root / "studio/allowance_log.json", [*allowance_log(root), row])
+    write_json(root / "studio/allowance_log.json", [*log, row])
     return not row.get("skipped")
 
 
@@ -168,7 +185,7 @@ def awaiting_resume(root, job):
 
 
 def mark_resumed(root, job_id):
-    rows = allowance_log(root)
+    rows = saved_log(root)
     changed = False
     for row in rows:
         if row.get("job_id") == job_id and row.get("resumed") is False:

@@ -37,15 +37,29 @@ def source_facts(source):
     return facts
 
 
+def counted_sections(source):
+    """The words of each section of a source, counted, and its text without separators; the costly part of a reader."""
+    return [(Counter(words), "".join(words)) for words in (terms(section.text) for section in source.sections)]
+
+
 class SourceReader:
-    def __init__(self, index):
+    """``previous``, the reader of an earlier state of the index, lends the counts of every source whose text is the
+    same: a search that adds two documents then costs those two, not the whole corpus (20 s for the largest)."""
+
+    def __init__(self, index, previous=None):
         self.index = index
         self.sources = {s.id: s for s in index.sources}
-        self.entries = [(source, n, section, Counter(terms(section.text)))
+        earlier = previous.counted if previous is not None else {}
+        self.counted = {}
+        for source in index.sources:
+            text = (source.text_hash, source.extraction_version, len(source.sections))
+            known = earlier.get(source.id)
+            self.counted[source.id] = known if known and known[0] == text else (text, counted_sections(source))
+        self.entries = [(source, n, section, self.counted[source.id][1][n][0])
                         for source in index.sources for n, section in enumerate(source.sections)]
         self.lookup = {f"{source.id}#{section.id}": (source, n, section) for source, n, section, _ in self.entries}
         self.term_counts = {f"{source.id}#{section.id}": counts for source, _, section, counts in self.entries}
-        self.compacted = {ref: compact(section.text) for ref, (_, _, section) in self.lookup.items()}
+        self.compacted = {ref: self.counted[source.id][1][n][1] for ref, (source, n, _) in self.lookup.items()}
         self.title_words = {s.id: set(terms(s.title)) for s in index.sources}
         self.frequency = Counter(word for *_, counts in self.entries for word in counts)
         self.average = sum(sum(c.values()) for *_, c in self.entries) / max(1, len(self.entries)) or 1

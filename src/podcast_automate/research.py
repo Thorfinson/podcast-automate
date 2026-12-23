@@ -24,7 +24,7 @@ from .run_budget import (accepted_gaps, approve_research_plan, criterion_gaps, d
                          plan_approval_for, residual_finish, retry_requests, text_switch)
 from .editorial import TERMINOLOGY, TEACHING_SCOPE
 from .models import RunManifest, StageRecord
-from .cost_estimate import fallback_usd, spent_usd
+from .cost_estimate import SESSION_USD, fallback_usd, is_session, session_usd, spent_usd
 from .provider_pool import (AdapterPool, api_selection, check_adapter_versions, read_billing, subscription_selection,
                             text_generation_settings, with_web_search)
 from .research_models import ResearchDiscovery, ResearchDossier, SourceCandidate, SourceDocument, SourceIndex
@@ -136,6 +136,9 @@ def reserve_call(work: Path, limits, *, search=False, billed=False) -> int:
                            code="research_budget_exhausted", status="blocked", details={"limit": "search_rounds"})
         if billed:
             check_money(budget, getattr(limits, "cost_usd", None))
+            # The limit this call was reserved under: the provider pool caps the call at the money left of it
+            # (provider_pool.money_left).
+            budget["cost_limit_usd"] = limits.cost_usd
         budget["model_calls"] += 1
         budget["search_rounds"] += int(search)
         budget["sequence"] = budget.get("sequence", budget["model_calls"] - 1) + 1
@@ -154,6 +157,7 @@ def refund_call(work: Path, number: int, *, search=False) -> bool:
         if number in refunded:
             return False
         refunded.append(number)
+        drop_grant(budget, number)
         budget["model_calls"] = max(0, budget.get("model_calls", 0) - 1)
         if search:
             budget["search_rounds"] = max(0, budget.get("search_rounds", 0) - 1)
@@ -174,6 +178,40 @@ def check_money(budget, limit):
                        details={"cost_limit_usd": limit, "spent_usd": spent})
 
 
+def session_money(work: Path, limits, *, number: int, cap: float, floor: float) -> float:
+    """The money a story session on the key may cost: ``cap``, or what the run's limit leaves after the money spent and
+    the grants of sessions still running. The grant is kept in ``budget.json`` until the session settles
+    (settle_call, refund_call, reconcile_budget). With less than ``floor`` left it stops with ``cost_limit_reached``
+    before the session starts: a session cut short costs its money and seldom leaves a finished draft.
+
+    Ordinary calls ignore the grants, so a session's critiques still run while it does."""
+    with file_lock(work / ".budget.lock", timeout=30):
+        path = work / "budget.json"
+        budget = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"model_calls": 0, "search_rounds": 0}
+        limit = getattr(limits, "cost_usd", None)
+        check_money(budget, limit)
+        grants = budget.setdefault("session_grants", {})
+        spent = spent_usd(budget)
+        left = round(limit - spent - sum(usd for name, usd in grants.items() if name != str(number)), 4)
+        if left < floor:
+            raise AppError(f"Von der Kostengrenze von {limit:g} USD sind noch {max(0.0, left):.2f} USD frei. Eine Sitzung "
+                           f"des Erzähl-Agenten kostet im Mittel etwa {SESSION_USD:g} USD und startet erst ab {floor:g} "
+                           "USD. Der bisherige Stand bleibt gespeichert.", code="cost_limit_reached", status="blocked",
+                           details={"cost_limit_usd": limit, "spent_usd": spent, "session_usd": SESSION_USD})
+        grants[str(number)] = min(cap, left)
+        write_json(path, budget)
+        return grants[str(number)]
+
+
+def drop_grant(budget, number) -> None:
+    """Release the money granted to an ended session; the key goes with the last grant."""
+    grants = budget.get("session_grants")
+    if isinstance(grants, dict):
+        grants.pop(str(number), None)
+        if not grants:
+            del budget["session_grants"]
+
+
 def add_money(budget, rows) -> None:
     """Count one call's billing rows (provider_pool.read_billing): a priced attempt with its money, an attempt without
     a reported cost (timeout, interrupted) at the run's mean so far or the table's value, a free one not at all.
@@ -182,23 +220,28 @@ def add_money(budget, rows) -> None:
     the mean that values an unpriced model attempt (``model_billed_usd`` over them) count model attempts only, and an
     unpriced request counts at the request price. Before (review 2026-11-14), ten requests at 0.005 USD pulled that mean,
     and the projection (cost_estimate.per_call_usd), toward the price of a search. A budget from before keeps the money
-    it counted as model money."""
+    it counted as model money.
+
+    A story session (cost_estimate.is_session) is apart from that mean too, both ways: its money does not enter it, and
+    a session without a reported cost counts at the session figure (review 2026-12-23: a stopped session counted at the
+    mean of the run's small calls, 0.05 USD instead of about 20)."""
     from .web_search import USD_PER_REQUEST
     for row in rows:
         usd = row.get("usd")
         search = row.get("provider") == "perplexity"
+        session = is_session(row)
         state = row.get("state")
         if state not in {"priced", "unpriced", "started"}:
             continue
         model_usd = budget.get("model_billed_usd", budget.get("billed_usd", 0.0))
         if state == "priced" and isinstance(usd, (int, float)) and not isinstance(usd, bool) and usd >= 0:
             budget["billed_usd"] = round(budget.get("billed_usd", 0.0) + usd, 6)
-            budget["model_billed_usd"] = round(model_usd + (0.0 if search else usd), 6)
-            if not search:
+            budget["model_billed_usd"] = round(model_usd + (0.0 if search or session else usd), 6)
+            if not search and not session:
                 budget["priced_attempts"] = budget.get("priced_attempts", 0) + 1
         elif state in {"unpriced", "started"}:
             priced = budget.get("priced_attempts", 0)
-            each = (USD_PER_REQUEST if search else model_usd / priced if priced else
+            each = (USD_PER_REQUEST if search else session_usd(row) if session else model_usd / priced if priced else
                     fallback_usd(row.get("model")) or 0.0)
             budget["estimated_usd"] = round(budget.get("estimated_usd", 0.0) + each, 6)
             budget["unpriced_attempts"] = budget.get("unpriced_attempts", 0) + 1
@@ -218,6 +261,7 @@ def settle_call(work: Path, number: int, directory: Path | None = None) -> bool:
             return False
         add_money(budget, rows)
         settled.append(number)
+        drop_grant(budget, number)
         write_json(path, budget)
         return True
 
@@ -245,8 +289,10 @@ def unanswered(error: AppError) -> bool:
 def reconcile_budget(work: Path) -> list[int]:
     """Refund calls a stopped or killed worker never finished: no response and no charged failure.
 
-    Runs before a resume, under the project lock, so no call is in flight. A call that ended with a
-    charged failure (invalid output, failed provider turn) keeps its charge.
+    Runs before a resume, under the project lock, so no call is in flight, and a grant a killed session left
+    (session_money) ends here. A call that ended with a charged failure (invalid output, failed provider turn) keeps its
+    charge. A search through Perplexity keeps its first step in ``search_plan/``: a call killed there or during a
+    request has its receipts only in that folder (review 2026-12-23: it was never refunded).
     """
     with file_lock(work / ".budget.lock", timeout=30):
         path = work / "budget.json"
@@ -254,7 +300,7 @@ def reconcile_budget(work: Path) -> list[int]:
             return []
         budget = json.loads(path.read_text(encoding="utf-8"))
         settled = budget.get("settled", [])
-        money = False
+        money = budget.pop("session_grants", None) is not None
         for directory in numbered((work / "calls").glob("call_*")):
             # A billed call the worker never settled (killed after or during the call): its rows, where a killed
             # attempt left one that only says it started, count now (D-148).
@@ -270,9 +316,13 @@ def reconcile_budget(work: Path) -> list[int]:
             match = re.fullmatch(r"call_(\d+)", directory.name)
             if not match or int(match[1]) in refunded or (directory / "response.json").exists():
                 continue
-            if not (directory / "output_schema.json").exists() and not (directory / "activity.json").exists():
+            planned = directory / "search_plan"
+            step = next((folder for folder in (directory, planned) if (folder / "output_schema.json").exists() or
+                         (folder / "activity.json").exists()), None)
+            if step is None:
                 continue
-            failure = read_optional_json(directory / "failure.json", {}) or {}
+            failure = (read_optional_json(directory / "failure.json", {}) or
+                       read_optional_json(step / "failure.json", {}) or {})
             if failure and failure.get("code") not in UNANSWERED_CALL_CODES:
                 continue
             choice = read_optional_json(directory / "provider_choice.json", {}) or {}
@@ -280,7 +330,7 @@ def reconcile_budget(work: Path) -> list[int]:
             refunded.append(number)
             found.append(number)
             budget["model_calls"] = max(0, budget.get("model_calls", 0) - 1)
-            if choice.get("search"):
+            if choice.get("search") or planned.is_dir():
                 budget["search_rounds"] = max(0, budget.get("search_rounds", 0) - 1)
         if found or money:
             write_json(path, budget)
@@ -306,7 +356,10 @@ def source_context(index: SourceIndex, discovery: ResearchDiscovery, *, retained
                 chosen.append((position, section))
                 used += len(section.text)
         chosen.sort(key=lambda item: item[0])
+        # ``citation`` only for a work the editor provided: without it a copy without an address reads as the editor's
+        # notes (research_evidence.user_notes), as in SourceReader.read.
         context.append({"source_id": source.id, "title": source.title, "url": source.final_url,
+                        **({"citation": source.citation} if source.citation else {}),
                         **source_facts(source), "text_hash": source.text_hash,
                         "extraction_coverage": source.extraction_coverage.model_dump() if source.extraction_coverage else None,
                         "reliability_note": source.reliability_note, "uncertainties": source.uncertainties,
@@ -376,6 +429,9 @@ def render_dossier(dossier: ResearchDossier, discovery: ResearchDiscovery, index
             lines.extend([say("dossier_contract", basis=contract.basis, relation=contract.relation,
                               scope="; ".join(contract.scope)), ""])
             lines.extend(f"- {say('dossier_qualification', text=q)}" for q in contract.qualifications)
+        clauses = dossier.unsupported_clauses.get(finding.id, [])
+        if clauses:
+            lines.extend([say("dossier_unsupported", clauses="; ".join(clauses)), ""])
         if finding.illustration:
             lines.extend([f"**{say('dossier_illustration')}** {finding.illustration}", "",
                           f"**{say('dossier_illustration_limit')}** {finding.illustration_limit}", ""])
@@ -761,7 +817,7 @@ def run_research(root: Path, *, resume=False, run_id: str | None = None,
             # The run's own date, the same on every resume: "the last N months" count back from it.
             brief["research_date"] = run_date(work)
             if library:
-                brief["library"] = library_view(library)
+                brief["library"] = library_view(library, root=root)
             # Three per focus question: explain and evaluate tasks both need sources, and the library offers more.
             maximum = min(config.research_limits.sources, max(12, len(config.focus_questions) * 3))
             brief["attachments"] = attachments.context(root)

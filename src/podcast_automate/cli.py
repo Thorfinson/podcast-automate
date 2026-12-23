@@ -5,6 +5,7 @@ import getpass
 import json
 import os
 import re
+import sys
 import warnings
 from pathlib import Path
 
@@ -80,6 +81,8 @@ def build_parser() -> argparse.ArgumentParser:
     text_probe.add_argument("--backend", choices=("codex_cli", "claude_code", "auto"),
                             help="Subscription provider of the probe; default codex_cli")
     quota = commands.add_parser("quota", help="Show the quota of both subscriptions (Codex, Claude) without a model call")
+    quota.add_argument("project_dir", type=Path, nargs="?",
+                       help="Project whose runtime settings apply, such as its own path to Codex")
     audio_probe = commands.add_parser("audio-probe", help="Assemble a German or English Qwen voice sample")
     audio_probe.add_argument("project_dir", type=Path)
     audio_probe.add_argument("--approve-audio", action="store_true")
@@ -91,7 +94,8 @@ def build_parser() -> argparse.ArgumentParser:
                           help="Offer the stored sources of an earlier research run as a starting library; chosen ones "
                                "are copied instead of fetched again, and the search still runs anew")
     research.add_argument("--backend", choices=("codex_cli", "claude_code", "claude_api", "openrouter", "auto"),
-                          help="Text provider of the research; default codex_cli, auto switches on an empty quota, "
+                          help="Text provider of the research; default the project's text_backend (pla init writes "
+                               "auto), auto switches on an empty quota, "
                                "claude_api bills your own Anthropic API key")
     research.add_argument("--api-key", nargs="?", const="", default=None, metavar="",
                           help="Ask hidden for the key of the billed provider (claude_api: Anthropic, openrouter: "
@@ -145,7 +149,8 @@ def build_parser() -> argparse.ArgumentParser:
     resume.add_argument("--approval-note", default="", help="Feedback on the renewed audio approval")
     for command in (script, resume):
         command.add_argument("--backend", choices=("codex_cli", "openrouter", "claude_code", "claude_api", "auto"),
-                             help="Text provider for scripts and reviews; default codex_cli, auto picks Codex or Claude "
+                             help="Text provider for scripts and reviews; default the project's text_backend (pla init "
+                                  "writes auto), auto picks Codex or Claude "
                                   "per call by quota, claude_api bills your own Anthropic API key; on resume the saved "
                                   "provider")
         command.add_argument("--model", help="Model ID of the text provider; required for OpenRouter")
@@ -299,7 +304,16 @@ def emit(data: dict, as_json: bool):
         print("Technical failure logs: " + ", ".join(data["failure_records"]))
 
 
+def write_utf8():
+    """Redirected output is UTF-8 on every system. Windows encodes a pipe or a file in its ANSI code page, so a topic
+    outside it ended a command with a traceback after its work was done (review 2026-12-23)."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and (stream.encoding or "").lower().replace("-", "") != "utf8":
+            stream.reconfigure(encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
+    write_utf8()
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "init" and args.topic is None and not args.trial:
@@ -350,6 +364,8 @@ def run_command(args) -> int:
             serve(args.workspace, port=args.port, open_browser=not args.no_browser, lan=args.lan)
             return 0
         if args.command == "init":
+            # ``auto`` in the new project's file: with either subscription the CLI then works without --backend. The
+            # model's own default stays codex_cli, since it is part of every existing project's hash (D-014).
             runtime = RuntimeSettings()
             if args.tts_python:
                 runtime.tts_python = str(Path(args.tts_python).resolve())
@@ -358,7 +374,7 @@ def run_command(args) -> int:
                 runtime.tts_revision = revision
             # Without --topic (only a trial, see main) the placeholder gives way to the sample topic at once.
             config = TopicBrief(topic=args.topic or "-", central_question=args.topic or "",
-                                target_total_minutes=args.total_minutes, runtime=runtime,
+                                target_total_minutes=args.total_minutes, runtime=runtime, text_backend="auto",
                                 **({"language": args.language} if args.language else {}))
             if args.trial:
                 config = trial_brief(config, sample_topic=args.topic is None)
@@ -398,7 +414,8 @@ def run_command(args) -> int:
             code = 0
         elif args.command == "quota":
             from .subscriptions import quota_overview
-            overview = quota_overview(RuntimeSettings(), refresh=True)
+            runtime = load_project(args.project_dir).runtime if args.project_dir else RuntimeSettings()
+            overview = quota_overview(runtime, refresh=True)
             data = {"status": "ready" if overview["any_available"] else
                     "waiting_for_quota" if overview["any_usable"] else "blocked", **overview}
             code = 0 if overview["any_available"] else 2 if overview["any_usable"] else 1
@@ -424,40 +441,48 @@ def run_command(args) -> int:
             if args.max_tasks is not None and args.research_plan is None:
                 raise AppError("--max-tasks applies only together with --research-plan.", code="invalid_request",
                                status="blocked")
+            if args.access_gap and not re.fullmatch(r"[0-9]{1,4}", args.access_gap[1]):
+                raise AppError("The criterion is a number from 0.", code="invalid_request", status="blocked")
             data = {"status": "approved", "run_id": run_id}
-            if args.research_plan is not None:
-                plan = approve_research_plan(root, run_id, max_tasks=args.max_tasks, source="pla approve --research-plan")
-                data["plan_approval"] = plan.model_dump(mode="json")
-            if (args.model_calls is not None or args.search_rounds is not None or args.sources is not None
-                    or args.cost_usd is not None):
-                approval = approve_model_call_limit(root, run_id, args.model_calls, search_rounds=args.search_rounds,
-                                                    sources=args.sources, cost_usd=args.cost_usd)
-                data["budget_approval"] = approval.model_dump(mode="json")
-            if args.accept_gap:
-                gap = approve_research_gap(root, run_id, args.accept_gap, args.reason)
-                data["gap_approval"] = gap.model_dump(mode="json")
-            if args.retry:
-                request = approve_research_retry(root, run_id, args.retry, args.hint)
-                data["retry_request"] = request.model_dump(mode="json")
-            if args.fresh_attempts:
-                data["fresh_attempts"] = approve_fresh_attempts(root, run_id)
-            if args.text_switch:
-                data["text_switch"] = approve_text_switch(root, run_id, SWITCH_OPTIONS[args.text_switch],
-                                                          model=args.switch_model)
-            if args.finish_with_residuals:
-                data["residual_finish"] = approve_residual_finish(root, run_id, args.reason).model_dump(mode="json")
-            if args.rebuild_dossier:
-                data["dossier_rebuild"] = approve_dossier_rebuild(root, run_id).model_dump(mode="json")
-            if args.dispute:
-                objection_id, side = args.dispute
-                choice = decide_review_disagreement(root, run_id, objection_id, side, args.reason)
-                data["dispute"] = choice.model_dump(mode="json")
-            if args.access_gap:
-                task_id, criterion = args.access_gap
-                if not criterion.isdigit():
-                    raise AppError("The criterion is a number from 0.", code="invalid_request", status="blocked")
-                access = approve_criterion_gap(root, run_id, task_id, int(criterion), args.blocked_source, args.reason)
-                data["access_gap"] = access.model_dump(mode="json")
+            try:
+                if args.research_plan is not None:
+                    plan = approve_research_plan(root, run_id, max_tasks=args.max_tasks, source="pla approve --research-plan")
+                    data["plan_approval"] = plan.model_dump(mode="json")
+                if (args.model_calls is not None or args.search_rounds is not None or args.sources is not None
+                        or args.cost_usd is not None):
+                    approval = approve_model_call_limit(root, run_id, args.model_calls, search_rounds=args.search_rounds,
+                                                        sources=args.sources, cost_usd=args.cost_usd)
+                    data["budget_approval"] = approval.model_dump(mode="json")
+                if args.accept_gap:
+                    gap = approve_research_gap(root, run_id, args.accept_gap, args.reason)
+                    data["gap_approval"] = gap.model_dump(mode="json")
+                if args.retry:
+                    request = approve_research_retry(root, run_id, args.retry, args.hint)
+                    data["retry_request"] = request.model_dump(mode="json")
+                if args.fresh_attempts:
+                    data["fresh_attempts"] = approve_fresh_attempts(root, run_id)
+                if args.text_switch:
+                    data["text_switch"] = approve_text_switch(root, run_id, SWITCH_OPTIONS[args.text_switch],
+                                                              model=args.switch_model)
+                if args.finish_with_residuals:
+                    data["residual_finish"] = approve_residual_finish(root, run_id, args.reason).model_dump(mode="json")
+                if args.rebuild_dossier:
+                    data["dossier_rebuild"] = approve_dossier_rebuild(root, run_id).model_dump(mode="json")
+                if args.dispute:
+                    objection_id, side = args.dispute
+                    choice = decide_review_disagreement(root, run_id, objection_id, side, args.reason)
+                    data["dispute"] = choice.model_dump(mode="json")
+                if args.access_gap:
+                    task_id, criterion = args.access_gap
+                    access = approve_criterion_gap(root, run_id, task_id, int(criterion), args.blocked_source, args.reason)
+                    data["access_gap"] = access.model_dump(mode="json")
+            except AppError as exc:
+                saved = [name for name in data if name not in {"status", "run_id"}]
+                if saved:
+                    # Each approval is a receipt of its own; the ones before the failed one stand.
+                    raise AppError(f"{exc} Already saved and in effect: {', '.join(saved)}.", code=exc.code,
+                                   status=exc.status, details=exc.details) from exc
+                raise
             data["message"] = "Approval saved. The run takes it over on its next call or with pla resume."
             code = 0
         elif args.command == "schemas":
@@ -539,12 +564,17 @@ def run_command(args) -> int:
                                       outline_run=getattr(args, "from_outline", None),
                                       minutes=getattr(args, "minutes", None))
             elif research_run:
+                # A new run without --backend follows the project's own default, as a script run does.
+                backend = getattr(args, "backend", None)
+                if backend is None and args.command == "research":
+                    project_default = load_project(args.project_dir).text_backend
+                    backend = project_default if project_default != "codex_cli" else None
                 # The plan gate is the CLI default; only an explicit --approve-plan at the start waives it.
                 manifest = run_research(args.project_dir, resume=args.command == "resume",
                                         run_id=getattr(args, "run_id", None),
                                         reuse_sources=getattr(args, "reuse_sources", None),
                                         seed_corpus=getattr(args, "seed_corpus", None),
-                                        backend=getattr(args, "backend", None), model=getattr(args, "model", None),
+                                        backend=backend, model=getattr(args, "model", None),
                                         reasoning_effort=getattr(args, "reasoning_effort", None),
                                         plan_review="auto" if getattr(args, "approve_plan", False) else "required",
                                         api_key=api_key, web_search=getattr(args, "web_search", None))

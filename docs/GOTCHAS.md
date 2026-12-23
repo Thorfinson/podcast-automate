@@ -2,7 +2,7 @@
 title: Gotchas
 doc_type: gotchas
 status: current
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-23
 ---
 
 # Gotchas
@@ -51,9 +51,11 @@ stage docs, unknowns in the verification list of the [MVP acceptance plan](specs
   works in a terminal:** Explorer does not inherit the `PATH` of a shell or IDE. The Studio also looks in
   `~/.local/bin/codex.exe` and the newest OpenAI extension of VS Code or VS Code Insiders (`codex.py`); otherwise set
   `runtime.codex_executable`, then "Check connections" („Verbindungen prüfen“) and "Resume" („Fortsetzen“). ([Where the CLIs are found](OPERATIONS.md#where-the-clis-are-found))
-- ✓ **„Claude-Code-Shim nicht auflösbar“ (`unsupported_claude_launcher`):** `claude` on `PATH` is an npm `.cmd` or
-  `.ps1` shim, but `node` or `node_modules/@anthropic-ai/claude-code/cli.js` is missing. Install Claude Code natively
-  or complete the npm install; the adapter runs a shim through `node`, never through `cmd.exe` (`claude_code.py`).
+- ✓ **Claude Code is installed through npm, but its program is missing (`unsupported_claude_launcher`):** `claude` on
+  `PATH` is an npm `.cmd` or `.ps1` shim, and `node_modules/@anthropic-ai/claude-code` beside it holds neither
+  `bin/claude.exe` (the current package) nor `cli.js` with `node` on `PATH` (older ones). Install it again with
+  `npm install -g @anthropic-ai/claude-code`, or natively; the adapter starts the package's own program, never
+  `cmd.exe` (`claude_code.py`). Until 2026-12-23 it knew only `cli.js`, so every current npm install stopped here.
   ([Claude Code](OPERATIONS.md#claude-code))
 - ✓ **An `ANTHROPIC_API_KEY` or OpenAI key in your environment would bill an API account instead of the
   subscription:** such variables take precedence over the subscription login; in `claude -p` mode
@@ -171,11 +173,13 @@ stage docs, unknowns in the verification list of the [MVP acceptance plan](specs
   resume the same run; it does not bind the run (`storage.bound_brief`). ([Time limits and stalls](RESEARCH.md#time-limits-and-stalls))
 - ⚠ **After a parser update (`sources.EXTRACTION_VERSION`) a run's sources still read as before:** a run with a
   question ledger keeps its old extraction, since the ledger binds its sources by their text (D-213). To read them with
-  the new parser, start a new research run; `--reuse-sources` refuses sources of an older parser version.
+  the new parser, start a new research run; `--reuse-sources` refuses sources of an older parser version. A
+  starting library keeps documents of older parsers; one that the new search picks is read again from its raw file (D-278).
   ([Resuming interrupted and older runs](RESEARCH.md#resuming-interrupted-and-older-runs))
 - ⚠ **A new way of starting a working pass on a sub-question:** `pass_web_start` is set only where a pass begins (a
   reopening, an advisor's or editor's attempt, a revalidation); a new path that starts a pass must set it too, or the
-  answer lock counts the searches of the earlier pass (D-215).
+  answer lock counts the searches of the earlier pass (D-215). It also sets `extra_steps`: 0 where `step` returns to
+  0, the used `step` for a new attempt, or the pass gets the steps the earlier ones left over (D-268).
 - ⚠ **A server error escapes the source import:** `http.client`'s exceptions (`BadStatusLine`, `IncompleteRead`,
   `HTTPException`) are no `OSError`, and urllib wraps only connect and send failures in `URLError`, not the errors of
   `getresponse()`; a raw timeout therefore means the request was sent. `zipfile` raises `zlib.error`, `RuntimeError`
@@ -228,6 +232,10 @@ stage docs, unknowns in the verification list of the [MVP acceptance plan](specs
   `context.json` lie in `story/<ep>.commands/` beside it, and the story folder holds no `context.json` (D-222). A
   session left running across the code update falls back to the folder's own `context.json`.
   ([What the session gets](SCRIPTS.md#what-the-session-gets))
+- ✓ **The story agent's search over the earlier episodes found nothing:** Claude Code's Grep and Glob leave out what a
+  `.gitignore` names, and a project folder's own one (`storage.init_project`) names everything in it. The session
+  folder holds an `.ignore` file that lets them in (`story_agent.SEARCHABLE`); without it, a search answers "no
+  matches", never an error.
 
 ## Audio
 

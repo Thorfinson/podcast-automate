@@ -220,14 +220,83 @@ class CliTests(unittest.TestCase):
             self.assertIn("Anthropic", prompt.call_args.args[0])
 
     def test_an_openrouter_key_alone_counts_as_text_access(self):
-        """D-151: an OpenRouter model researches through the Perplexity search, so such a setup is ready without a
-        subscription; the Perplexity line stays informational."""
-        from podcast_automate.doctor import readiness
+        """D-151: an OpenRouter model researches through the Perplexity search without a subscription; the Perplexity
+        line stays informational. Scripts are written by Claude Code (D-184), so without it nothing is ready."""
+        from podcast_automate.doctor import readiness, story_writer_check
         checks = [{"name": "python", "ok": True}, {"name": "codex_login", "ok": False}, {"name": "claude_login", "ok": False},
                   {"name": "claude_api", "ok": False}, {"name": "perplexity_search", "ok": False},
                   {"name": "openrouter_text", "ok": True}]
         self.assertTrue(readiness(checks))
         self.assertFalse(readiness([{**row, "ok": False} if row["name"] == "openrouter_text" else row for row in checks]))
+        self.assertFalse(readiness([*checks, story_writer_check(checks)]))
+        keyed = [{**row, "ok": True} if row["name"] == "claude_api" else row for row in checks]
+        self.assertTrue(readiness([*keyed, story_writer_check(keyed)]))
+
+    def test_redirected_output_is_utf8_whatever_the_systems_code_page(self):
+        """Review 2026-12-23: on Windows a pipe has the ANSI code page, and a topic outside it ended `pla init --json` in a
+        traceback after the project had been created."""
+        import os
+        import subprocess
+        import sys
+        topic = "Łódź → 東京"
+        with tempfile.TemporaryDirectory() as temporary:
+            environment = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+            result = subprocess.run([sys.executable, "-m", "podcast_automate", "init", str(Path(temporary) / "projekt"),
+                                     "--topic", topic, "--json"], capture_output=True, env=environment, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr[-500:])
+        self.assertEqual(json.loads(result.stdout.decode("utf-8"))["project"]["topic"], topic)
+
+    def test_a_new_project_uses_either_subscription_also_for_research(self):
+        """`pla init` writes text_backend auto; `pla research` without --backend follows the project, as `pla script`
+        does. A project from before, without the field, keeps Codex."""
+        from podcast_automate.storage import read_yaml, write_yaml
+        with tempfile.TemporaryDirectory() as root:
+            _, data = self.invoke("init", root, "--topic", "Thema", "--json")
+            self.assertEqual(data["project"]["text_backend"], "auto")
+            with patch("podcast_automate.cli.run_research") as research:
+                research.return_value.status = "completed"
+                research.return_value.model_dump.return_value = {"run_id": "r", "kind": "research", "status": "completed",
+                                                                 "stages": {}}
+                self.invoke("research", root, "--json")
+                self.assertEqual(research.call_args.kwargs["backend"], "auto")
+                self.invoke("research", root, "--backend", "codex_cli", "--json")
+                self.assertEqual(research.call_args.kwargs["backend"], "codex_cli")
+                brief = read_yaml(Path(root) / "project.yaml")
+                del brief["text_backend"]
+                write_yaml(Path(root) / "project.yaml", brief)
+                self.invoke("research", root, "--json")
+                self.assertIsNone(research.call_args.kwargs["backend"])
+
+    def test_quota_uses_the_projects_own_path_to_codex(self):
+        from podcast_automate.storage import read_yaml, write_yaml
+        with tempfile.TemporaryDirectory() as root:
+            self.invoke("init", root, "--topic", "Thema", "--json")
+            brief = read_yaml(Path(root) / "project.yaml")
+            brief["runtime"]["codex_executable"] = "own-codex"
+            write_yaml(Path(root) / "project.yaml", brief)
+            overview = {"any_available": True, "any_usable": True, "lines": []}
+            with patch("podcast_automate.subscriptions.quota_overview", return_value=overview) as quota:
+                self.invoke("quota", root, "--json")
+                self.invoke("quota", "--json")
+        self.assertEqual([call.args[0].codex_executable for call in quota.call_args_list], ["own-codex", "codex"])
+
+    def test_a_failed_approval_names_the_ones_already_saved(self):
+        from podcast_automate.models import RunManifest
+        from podcast_automate.storage import write_json, write_yaml
+        with tempfile.TemporaryDirectory() as root:
+            self.invoke("init", root, "--topic", "Thema", "--json")
+            write_yaml(Path(root) / "runs/run_r/run_manifest.yaml", RunManifest(
+                run_id="run_r", kind="research", project_hash="0" * 64, input_hash="a" * 64, stages={}).model_dump(mode="json"))
+            write_json(Path(root) / "runs/latest.json", {"run_id": "run_r"})
+            # A criterion that is no number stops before anything is saved.
+            code, data = self.invoke("approve", root, "--sources", "200", "--access-gap", "task", "²",
+                                     "--blocked-source", "https://example.org", "--json")
+            self.assertEqual((code, data["code"]), (1, "invalid_request"))
+            self.assertFalse((Path(root) / "runs/run_r/budget_approval.json").exists())
+            code, data = self.invoke("approve", root, "--sources", "200", "--accept-gap", "no_such_task", "--json")
+            self.assertEqual(code, 1)
+            self.assertIn("budget_approval", data["message"])
+            self.assertTrue((Path(root) / "runs/run_r/budget_approval.json").exists())
 
     def test_init_pins_the_qwen_revision_this_computer_uses(self):
         """2026-10-02: ``main`` never matched the commit the Qwen worker records, so every chapter failed after the

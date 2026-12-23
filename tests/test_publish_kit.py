@@ -1,7 +1,9 @@
 import contextlib
 import io
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from podcast_automate.cli import main
@@ -10,7 +12,7 @@ from podcast_automate.models import Chapter, EpisodeScript, Segment
 from podcast_automate.publish_kit import (DESCRIPTION_LIMIT, PODCAST_PROMPT_VERSION, PROMPT_VERSION,
                                           EpisodeDescriptions, author_names, build_podcast_kit, build_publish_kit,
                                           chapter_marks, chapter_problems, compose_description, description_defects,
-                                          episode_sources, podcast_sources, podcast_sources_markdown,
+                                          episode_sources, named_sources, podcast_sources, podcast_sources_markdown,
                                           podcast_transcript, saved_kit, saved_podcast_kit, source_line,
                                           sources_markdown)
 from podcast_automate.research_models import SourceDocument, SourceIndex, SourceSection
@@ -163,6 +165,33 @@ class SourceResolutionTests(unittest.TestCase):
                          "Ashish Vaswani et al. (2017): Attention is All you Need. https://proceedings.neurips.cc/a.pdf")
         self.assertEqual(omitted, [{"source_id": "src_c", "reason": "idea_source", "finding_ids": ["f_two"]}])
         self.assertEqual(unresolved, {"findings": ["f_missing"], "references": ["src_x#sec_0001"]})
+
+    def test_two_works_without_a_title_are_two_sources(self):
+        """Three rows of the published lists stood for two different works each, both named "untitled" by their PDF."""
+        documents = {name: document(name, title, url=f"https://a.org/{name}", final_url=f"https://a.org/{name}")
+                     for name, title in (("src_a", "untitled"), ("src_b", "Untitled"), ("src_c", "Ein Titel"), ("src_d", "Ein Titel."))}
+        script = script_with(["A"], refs=[["f_one"]])
+        rows, _, _ = episode_sources(script, {"f_one": [f"{name}#sec_0001" for name in documents]}, documents, {})
+        self.assertEqual([row["source_ids"] for row in rows], [["src_a"], ["src_b"], ["src_c", "src_d"]])
+        merged = podcast_sources([("ep_001", rows, {}), ("ep_002", rows, {})])
+        self.assertEqual([(row["source_ids"], row["episodes"]) for row in merged],
+                         [([*row["source_ids"]], ["ep_001", "ep_002"]) for row in rows])
+
+    def test_a_kit_names_an_older_pdf_as_the_search_did(self):
+        """25 lines of the four podcasts' source lists named a file name, a user name or the year of a scan."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            write_json(root / "runs/run_x/discovery.json", {"candidates": [
+                {"url": "https://a.org/a.pdf", "title": "Wages and Prices", "authors": ["Jane Doe"], "published_date": "1987",
+                 "rationale": "x", "primary_source": True}]})
+            scan = document("src_a", "wp4711_final.doc", url="https://a.org/a.pdf", final_url="https://a.org/a.pdf",
+                            authors=["Owner"], published="2011-04-05").model_copy(update={"type": "pdf", "date_basis": "document"})
+            script = script_with(["A"], refs=[["f_one"]])
+            refs = {"f_one": ["src_a#sec_0001", "src_gone#sec_0001"]}
+            documents = named_sources(root, script, refs, {"src_a": scan, "src_other": scan})
+            rows, _, _ = episode_sources(script, refs, documents, {})
+        self.assertEqual(source_line(rows[0]), "Jane Doe (1987): Wages and Prices. https://a.org/a.pdf")
+        self.assertIs(documents["src_other"], scan, "only what the script cites is looked up")
 
     def test_a_story_agents_corpus_sections_name_their_sources_after_the_findings_sources(self):
         """D-182: a scene told from a corpus section cites it in source_refs; its source belongs to the episode's list."""

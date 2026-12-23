@@ -110,9 +110,12 @@ def release_logging(path: Path | None) -> None:
 
 
 def record_failure(directory: Path, name: str, exc: BaseException, *, secrets=()) -> Path | None:
-    """Persist a redacted traceback for later diagnosis. Never raises; returns the file or None."""
+    """Persist a redacted traceback for later diagnosis. Never raises; returns the file or None. The process's known
+    credentials go as in every log (scrub), besides the ``secrets`` the caller names."""
     try:
-        text = redact("".join(traceback.format_exception(exc)), secrets)
+        text = scrub("".join(traceback.format_exception(exc)))
+        if any(secrets):
+            text = redact(text, secrets)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
         path = directory / "failures" / f"{name}_{stamp}.txt"
         path.parent.mkdir(parents=True, exist_ok=True)

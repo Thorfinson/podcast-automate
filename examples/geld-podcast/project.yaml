@@ -58,7 +58,8 @@ seed_urls:
   - https://en.wikipedia.org/wiki/Ea-n%C4%81%E1%B9%A3ir
   - https://en.wikipedia.org/wiki/Complaint_tablet_to_Ea-n%C4%81%E1%B9%A3ir
 local_sources: []
-# Zwei Staffeln, 30 Folgen von 20 bis 25 Minuten. Für einen ersten Test mit einer Folge: trial: true setzen.
+# Zwei Staffeln, 30 Folgen von 20 bis 25 Minuten. Für einen ersten Test mit einer Folge in einem eigenen Projekt:
+# trial: true ergänzen, target_total_minutes auf 20 setzen und nur ein bis drei focus_questions behalten (README).
 target_total_minutes: 660
 max_episode_minutes: 30
 research_limits:

@@ -590,6 +590,95 @@ class PoolUnitTests(unittest.TestCase):
                     pool.structured("Prompt", TextProbeOutput, Path(temp) / f"call_{number}", prompt_version="test")
                 self.assertEqual([row["state"] for row in read_billing(Path(temp) / f"call_{number}")], [state])
 
+    def test_a_call_on_the_key_gets_at_most_the_money_its_run_has_left(self):
+        from podcast_automate.models import ResearchLimits
+        from podcast_automate.research import reserve_call
+        config = TopicBrief(topic="Thema")
+        pool = AdapterPool(config.runtime, text_generation_settings(config, backend="claude_api"), anthropic_key="k")
+        answer = TextProbeOutput(topic="Thema", focus_questions=["Warum?"], note="Kurz")
+        caps = []
+
+        def call(adapter, *args, **kwargs):
+            caps.append((adapter.max_budget_usd, adapter.money_limited))
+            return answer, {"separately_billed_cost": 0.1}
+        with tempfile.TemporaryDirectory() as temp, \
+                patch("podcast_automate.claude_code.ClaudeCodeAdapter.structured", autospec=True, side_effect=call):
+            work = Path(temp)
+            limits = ResearchLimits(cost_usd=20.0)
+            for spent in (0.0, 17.5):
+                write_json(work / "budget.json", {"model_calls": 1, "search_rounds": 0, "billed_usd": spent})
+                number = reserve_call(work, limits, billed=True)
+                for folder in (f"calls/call_{number:03d}", f"calls/call_{number:03d}/search_plan"):
+                    pool.structured("Prompt", TextProbeOutput, work / folder, prompt_version="test")
+            # A probe has no budget, so its call keeps the cap per call.
+            pool.structured("Prompt", TextProbeOutput, work / "a/b/c/d/probe", prompt_version="test")
+        self.assertEqual(caps, [(12.0, False)] * 2 + [(2.5, True)] * 2 + [(12.0, False)])
+
+    def test_with_extra_usage_a_refused_claude_call_still_names_claudes_reset(self):
+        """Review 2026-12-23: the switch passes over the stored block, so Claude's snapshot read as ready and the pause
+        named Codex's weekly reset, days after Claude's."""
+        config = TopicBrief(topic="Thema")
+        reset = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        week = (datetime.now(timezone.utc) + timedelta(days=5)).isoformat()
+        refused = AppError("Limit", code="claude_quota_exhausted", status="waiting_for_quota",
+                           details={"provider": "claude_code", "blocked_until": reset, "reason": "five_hour"})
+        claude_first = {**text_generation_settings(config, backend="auto"), "prefer": "claude_code"}
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.dict(os.environ, {"PLA_SUBSCRIPTIONS_STORE": str(Path(temp) / "subscriptions.json")}), \
+                patch.object(subscriptions, "codex_quota", return_value=snapshot("codex_cli", available=False,
+                                                                                 resets_at=week, reason="window_exhausted")), \
+                patch.object(subscriptions, "claude_quota",
+                             return_value={**snapshot("claude_code", available=True), "extra_usage": True}), \
+                patch("podcast_automate.claude_code.ClaudeCodeAdapter.structured", side_effect=refused), \
+                self.assertRaises(AppError) as paused:
+            AdapterPool(config.runtime, claude_first).structured("Prompt", TextProbeOutput, Path(temp) / "call",
+                                                                 prompt_version="test")
+        self.assertEqual((paused.exception.code, paused.exception.details["earliest_provider"]),
+                         ("subscriptions_exhausted", "claude_code"))
+        self.assertEqual(subscriptions.quota_retry_at(paused.exception), reset)
+        self.assertNotIn("bereit", str(paused.exception))
+
+    def test_a_prompt_too_large_for_claude_without_a_usable_codex_is_no_quota_pause(self):
+        config = TopicBrief(topic="Thema")
+        prompt = "x" * 1_500_001
+        reset = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+        blocked = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        cases = [(snapshot("codex_cli", available=False, usable=False, reason="codex_missing"),
+                  snapshot("claude_code", available=True), ("prompt_too_large", "blocked"), None),
+                 # With a Codex login the call waits for Codex; Claude's earlier reset changes nothing for this prompt.
+                 (snapshot("codex_cli", available=False, resets_at=reset, reason="window_exhausted"),
+                  snapshot("claude_code", available=False, resets_at=blocked, reason="opus_limit"),
+                  ("subscriptions_exhausted", "waiting_for_quota"), reset)]
+        for codex, claude, expected, earliest in cases:
+            with self.subTest(codex=codex["reason"]), tempfile.TemporaryDirectory() as temp, \
+                    patch.dict(os.environ, {"PLA_SUBSCRIPTIONS_STORE": str(Path(temp) / "subscriptions.json")}), \
+                    patch.object(subscriptions, "codex_quota", return_value=codex), \
+                    patch.object(subscriptions, "claude_quota", return_value=claude), \
+                    self.assertRaises(AppError) as error:
+                AdapterPool(config.runtime, text_generation_settings(config, backend="auto")).structured(
+                    prompt, TextProbeOutput, Path(temp) / "call", prompt_version="test")
+            self.assertEqual((error.exception.code, error.exception.status), expected)
+            self.assertEqual(error.exception.details.get("earliest_reset"), earliest)
+
+    def test_a_perplexity_failure_after_the_planning_step_leaves_a_receipt(self):
+        """The planning step was answered, so a resume must not refund the call as one a killed worker left."""
+        from podcast_automate.research_tasks import QuestionSearch
+        from podcast_automate.web_search import SearchPlan
+        config = TopicBrief(topic="Thema")
+        pool = AdapterPool(config.runtime, text_generation_settings(config, backend="claude_code", web_search="perplexity"),
+                           perplexity_key="pplx-test-key-0123456789")
+        plan = (SearchPlan(queries=["q"], languages=[]), {})
+        with tempfile.TemporaryDirectory() as temp, \
+                patch("podcast_automate.claude_code.ClaudeCodeAdapter.structured", return_value=plan), \
+                patch("podcast_automate.web_search.PerplexitySearch.search",
+                      side_effect=AppError("Nicht erreichbar", code="perplexity_failed")), \
+                self.assertRaises(AppError):
+            try:
+                pool.structured("Find.\n{}", QuestionSearch, Path(temp) / "call_001", prompt_version="t", search=True)
+            finally:
+                receipt = json.loads((Path(temp) / "call_001/failure.json").read_text(encoding="utf-8"))
+        self.assertEqual(receipt["code"], "perplexity_failed")
+
     def test_a_research_call_without_an_observed_search_is_repeated_once_on_the_same_provider(self):
         """D-155: search_not_observed stopped runs four times where a resume usually passed; it is now asked once more
         in the same call, with a receipt, and a second miss stops as before."""
@@ -721,6 +810,7 @@ class ProbeCliAndDoctorTests(unittest.TestCase):
         self.assertTrue(names["claude_login"]["ok"])
         self.assertIn("2.1.92", names["claude_login"]["detail"])
         self.assertTrue(names["subscription_quota"]["ok"])
+        self.assertTrue(names["story_writer"]["ok"])
         self.assertTrue(data["ready"])
         self.assertEqual(code, 0)
         with patch("podcast_automate.doctor.quota_overview", return_value=overview), \
@@ -728,6 +818,15 @@ class ProbeCliAndDoctorTests(unittest.TestCase):
                       side_effect=AppError("codex login", code="authentication_required", status="blocked")):
             code, data = self.invoke("doctor", "--skip-tts", "--json")
         self.assertFalse(data["ready"])
+        # Codex alone researches, but no script gets written without Claude Code (review 2026-12-23).
+        environment = {key: "" for key in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY")}
+        with patch.dict(os.environ, environment), \
+                patch("podcast_automate.doctor.quota_overview", return_value={**overview, "any_available": True}), \
+                patch("podcast_automate.doctor.CodexAdapter.check_login", return_value="ChatGPT"):
+            code, data = self.invoke("doctor", "--skip-tts", "--json")
+        writer = next(check for check in data["checks"] if check["name"] == "story_writer")
+        self.assertEqual((code, data["ready"], writer["ok"]), (1, False, False))
+        self.assertIn("claude auth login", writer["detail"])
 
 
 class StatusAndStudioTests(unittest.TestCase):

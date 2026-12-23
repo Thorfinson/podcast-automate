@@ -18,7 +18,7 @@ from .elevenlabs_speech import (ELEVENLABS_SPEECH_VERSION, PASSAGE_RULE as ELEVE
                                 passage_turns as elevenlabs_turns, plan as elevenlabs_plan, run_elevenlabs_tts)
 from .google_speech import (GOOGLE_SPEECH_VERSION, check_google_rows, heard_texts, passage_rule, passage_units,
                             run_google_tts)
-from .models import EpisodeScript, ResearchLimits, RunManifest, StageRecord, host_labels, host_roles_of
+from .models import THIRD_HOST, TWO_HOSTS, EpisodeScript, ResearchLimits, RunManifest, StageRecord, host_labels, host_roles_of
 from .music import credit_line, montage_music, music_hash, music_record
 from .provider_pool import AdapterPool
 from .research import refund_call, reserve_call, settle_call, unanswered
@@ -32,14 +32,12 @@ from .series_review import load_series_review, require_passing_series, reviewed_
 from .scripting import validate_script
 from .speech import (AudioChoice, ELEVENLABS_PROVIDER, PASSAGE_PROVIDERS, SPEECH_VERSION, audio_generation_record,
                      check_gemini_rows, run_gemini_tts, same_audio_generation, selected_audio)
-from .spoken_forms import SpokenForms, load_forms, report as pronunciation_report, spoken_text
+from .speech_takes import run_usage, takes_credits
+from .spoken_forms import (SpokenForms, bound_overrides, fitting_overrides, load_forms, report as pronunciation_report,
+                           spoken_text)
 from .story_agent import story_entry
-from .storage import (atomic_text, bound_brief, digest, file_hash, file_lock, inside, load_project, project_hash,
-                      project_lock, read_optional_json, read_yaml, write_json, write_yaml)
-
-# The runtime fields that decide what a local Qwen take sounds like (qwen_worker.segment_settings). Every other runtime
-# field and the research limits are operational and never bind a resumed run (storage.bound_brief, D-038).
-QWEN_SOUND_FIELDS = ("tts_model", "tts_revision", "tts_device", "tts_attention", "seed")
+from .storage import (QWEN_SOUND_FIELDS, approves_brief, atomic_text, bound_brief, digest, file_hash, file_lock, inside,
+                      load_project, project_hash, project_lock, read_optional_json, read_yaml, write_json, write_yaml)
 
 
 def engine_hashes(path):
@@ -153,10 +151,15 @@ def reviewed_episode(root, config, episode):
     script = EpisodeScript.model_validate(read_yaml(folder / "script.yaml"))
     reviewed = EpisodeScript.model_validate_json((work / "reviewed" / f"{episode}.json").read_text(encoding="utf-8"))
     # The script run's own research, completed and intact, not the project's newest (research_intact). Checked at the
-    # words a minute the run wrote it at (script_artifacts.run_rate, D-184).
+    # words a minute the run wrote it at (script_artifacts.run_rate, D-184) and against the hosts it wrote for: a brief
+    # that gained a third host since refused every recording of the episodes written before (D-288).
+    hosts = tuple(inputs.get("host_roles") or TWO_HOSTS)
     if not research_intact(root, inputs.get("research_run")) or script != reviewed or validate_script(
-            script, entry, roles=host_roles_of(config), rate=run_rate(work)):
+            script, entry, roles=hosts, rate=run_rate(work)):
         raise AppError("Skript und geprüfte Recherche passen nicht zusammen.", code="invalid_script", status="blocked")
+    if THIRD_HOST in hosts and THIRD_HOST not in host_roles_of(config):
+        raise AppError("Diese Folge hat drei Hosts, das Projekt nur noch zwei. Den dritten Host wieder eintragen oder die "
+                       "Folge überarbeiten.", code="third_host_missing", status="blocked")
     return manifest, script, file_hash(folder / "script.yaml")
 
 
@@ -318,10 +321,9 @@ def saved_approval(root, episode, script_hash, audio_generation, music=None):
 def episode_spoken(root, episode, script, language=None):
     """What each segment of a published episode would be spoken as: the table and the episode's overrides applied,
     and with ``language`` the markup characters as a recording speaks them (symbol_overrides)."""
-    decision_path = root / "episodes" / episode / "audio_review.yaml"
-    decision = read_yaml(decision_path) if decision_path.is_file() else {}
-    overrides = {k: v for k, v in (decision.get("spoken_overrides") or {}).items()
-                 if isinstance(k, str) and isinstance(v, str) and v.strip()}
+    folder = root / "episodes" / episode
+    decision = read_yaml(folder / "audio_review.yaml") if (folder / "audio_review.yaml").is_file() else {}
+    overrides, _ = fitting_overrides(decision, script, file_hash(folder / "script.yaml"))
     table = load_forms(root)
     if language is not None:
         overrides = symbol_overrides(script, table, overrides, language)
@@ -489,11 +491,12 @@ def run_episode_audio(root: Path, *, episode=None, approve_audio=False, approval
                       resume=False, run_id=None, expected_script_hash=None, expected_readable_hash=None,
                       expected_config_hash=None, audio_choice=None, api_key=None, expected_audio_hash=None,
                       parallel_remote=False, expected_expression_hash=None, speech_key=None, elevenlabs_key=None,
-                      expected_music_hash=None):
+                      expected_music_hash=None, keep_recorded_tags=False):
     """``api_key`` is the OpenRouter key (OpenRouter speech, and the expression layer's text model when it is an
     OpenRouter one); ``speech_key`` is the Google key a Google recording speaks with, ``elevenlabs_key`` the
     ElevenLabs key an ElevenLabs recording speaks with. ``expected_music_hash`` is the music the approval named
-    (music.music_hash)."""
+    (music.music_hash). ``keep_recorded_tags`` is the bulk approval „mit Musik neu zusammensetzen“: nobody read the
+    episode again, so a recording that differs only in the montage speaks what the last one spoke."""
     root = root.resolve()
     with project_lock(root, shared=parallel_remote), ExitStack() as locks:
         config = load_project(root)
@@ -503,6 +506,7 @@ def run_episode_audio(root: Path, *, episode=None, approve_audio=False, approval
             request = json.loads((path.parent / "inputs.json").read_text(encoding="utf-8"))
             episode = request["episode_id"]
             saved_choice = request.get("audio_generation")
+            keep_recorded_tags = request.get("keep_recorded_tags") is True
             if audio_choice is not None and not same_audio_generation(
                     saved_choice, AudioChoice.model_validate(audio_choice).for_language(config.language).model_dump()):
                 raise AppError("Audioanbieter oder Stimmen geändert. Fortsetzen nutzt die gespeicherte Auswahl.", code="inputs_changed", status="blocked")
@@ -522,9 +526,10 @@ def run_episode_audio(root: Path, *, episode=None, approve_audio=False, approval
             # Per-segment spoken forms are the operator's, not this run's, so they survive.
             previous = read_yaml(episode_folder / "audio_review.yaml") if (episode_folder / "audio_review.yaml").is_file() else {}
             # A new rendering invalidates an earlier listening review, so its note goes with it.
-            carry = ("spoken_overrides",) if "human_listening_reviewed" in decision else (
-                "spoken_overrides", "human_listening_reviewed", "listening_note")
-            kept = {key: previous[key] for key in carry if key in previous and key not in decision}
+            carry = () if "human_listening_reviewed" in decision else ("human_listening_reviewed", "listening_note")
+            # With the text each form was made for, before this decision names another script (spoken_forms).
+            kept = {**bound_overrides(previous, script, script_hash),
+                    **{key: previous[key] for key in carry if key in previous and key not in decision}}
             write_yaml(episode_folder / "audio_review.yaml", {**decision, **kept})
             write_yaml(root / "episodes/audio_review.yaml", {**decision, **kept})
 
@@ -540,7 +545,7 @@ def run_episode_audio(root: Path, *, episode=None, approve_audio=False, approval
         config_hash = project_hash(config)
         if ((expected_script_hash is not None and expected_script_hash != script_hash) or
                 (expected_readable_hash is not None and expected_readable_hash != file_hash(root / "episodes" / episode / "script.md")) or
-                (expected_config_hash is not None and expected_config_hash != config_hash)):
+                (expected_config_hash is not None and not approves_brief(expected_config_hash, config))):
             raise AppError("Skript oder Stimmen seit der Freigabe geändert. Bitte erneut prüfen.", code="script_edited", status="blocked")
         if expected_expression_hash is not None and expected_expression_hash != reading_hash(
                 root, episode, script_hash, backchannels=bool(backchannels_for(choice, config.language))):
@@ -549,8 +554,7 @@ def run_episode_audio(root: Path, *, episode=None, approve_audio=False, approval
                            "und erneut freigeben.", code="script_edited", status="blocked")
         table = load_forms(root)
         decision_now = read_yaml(episode_folder / "audio_review.yaml") if (episode_folder / "audio_review.yaml").is_file() else {}
-        overrides = {k: v for k, v in (decision_now.get("spoken_overrides") or {}).items()
-                     if isinstance(k, str) and isinstance(v, str) and v.strip()}
+        overrides, stale_forms = fitting_overrides(decision_now, script, script_hash)
         # What the engines and the expression layer hear: the operator's forms, and <, > and | said as words.
         spoken_overrides = symbol_overrides(script, table, overrides, config.language)
         engine = worker_path()
@@ -565,6 +569,9 @@ def run_episode_audio(root: Path, *, episode=None, approve_audio=False, approval
         if music:
             # Only a project with music binds it, so every other recording keeps its hash.
             inputs["music"] = music
+        if keep_recorded_tags:
+            # Kept for a resume; only the bulk approval sets it.
+            inputs["keep_recorded_tags"] = True
         google = choice.provider == "google_gemini_tts"
         eleven = choice.provider == ELEVENLABS_PROVIDER
         passages = google or eleven
@@ -585,8 +592,8 @@ def run_episode_audio(root: Path, *, episode=None, approve_audio=False, approval
             if choice.expression:
                 inputs["expression_version"] = EXPRESSION_VERSION
         # The voices this episode is spoken in: swapped in an even-numbered one when the roles alternate, and with the
-        # third host's voice in a project that has one (D-179).
-        voiced = choice.for_episode(episode).for_hosts(config)
+        # third host's voice when it speaks here (D-179, D-288).
+        voiced = choice.for_episode(episode).for_hosts(config, {segment.speaker_id for segment in script.segments})
         audio_config = config.model_copy(update={"voice_profile": voiced.voices})
         reactions = backchannels_for(choice, config.language)
         if eleven:
@@ -681,11 +688,13 @@ def run_episode_audio(root: Path, *, episode=None, approve_audio=False, approval
             """Inline audio tags for this recording, placed once by the script's text model and reused on a resume.
             Only tags are added; the check in expression.py keeps every word as it would be spoken anyway.
 
-            Which tags: for a recording that differs from the episode's latest one only in what the montage adds (the
-            music, the tempo, the AI marking; montage_only), the tags that recording spoke, so every take comes from
-            the cache as the Studio's card promises; else the tags the reader saw (the reading); without a reading the
-            tags the latest recording of this script spoke; only then the text model. A segment whose spoken form
-            changed since goes without its tag."""
+            Which tags: the ones the reader saw and approved (the reading), also where the recording differs from the
+            latest one only in the montage (until 2026-12-23 such a recording spoke the old tags although the approval
+            named the reading); without a reading the tags the latest recording of this script spoke; only then the text
+            model. The bulk approval „mit Musik neu zusammensetzen“
+            (keep_recorded_tags) shows no reading: there a recording that differs only in what the montage adds (the
+            music, the tempo, the AI marking; montage_only) speaks the latest recording's tags, so every take comes
+            from the cache as its card promises. A segment whose spoken form changed since goes without its tag."""
             spoken = {s.segment_id: spoken_text(s, table, spoken_overrides) for s in script.segments}
             saved = saved_expression(root, episode, script_hash, backchannels=bool(reactions))
             mark = {"backchannels": True} if reactions else {}
@@ -699,7 +708,8 @@ def run_episode_audio(root: Path, *, episode=None, approve_audio=False, approval
                                                       "segments": keep(tags), "source": source, **mark, **(extra or {})})
                 return [work / "expression.json"]
             recorded = recorded_tags(root, episode, script_hash, backchannels=bool(reactions))
-            if (recorded is not None and (recorded["tags"] is not None or not recorded["layer"])
+            if ((keep_recorded_tags or saved is None)
+                    and recorded is not None and (recorded["tags"] is not None or not recorded["layer"])
                     and montage_only(root, recorded["report"], choice, voiced.voices, music, config.language)):
                 # A recording without the layer spoke no tags, and the remix speaks none either.
                 return placed(recorded["tags"] or {}, "recording", {"recording_run_id": recorded["run_id"]})
@@ -836,6 +846,9 @@ def run_episode_audio(root: Path, *, episode=None, approve_audio=False, approval
                 "script_sha256": script_hash, "voices": voiced.voices, "audio_generation": choice.model_dump(),
                 "audio_generated": True, "audio_approved": True, "human_listening_reviewed": False,
                 "pronunciation": pronunciation, "spoken_overrides": overrides, "chapters": chapters,
+                **({"stale_spoken_overrides": stale_forms} if stale_forms else {}),
+                **({"speech_usage": run_usage(work), "takes_credits": takes_credits(root, json.loads(
+                    (work / "tts_report.json").read_text(encoding="utf-8")).get("passages"))} if choice.remote else {}),
                 **({"music": music} if music else {}),
                 "status": "awaiting_listening_review", **parts}
             write_json(root / "reports" / f"{episode}_audio.json", report)

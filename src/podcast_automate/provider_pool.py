@@ -30,6 +30,7 @@ from . import subscriptions
 from .claude_code import (ADAPTER_VERSION as CLAUDE_ADAPTER_VERSION, API_ADAPTER_VERSION as CLAUDE_API_ADAPTER_VERSION,
                           MAX_BUDGET_USD, ClaudeCodeAdapter, prompt_limit)
 from .codex import CodexAdapter
+from .cost_estimate import spent_usd
 from .errors import AppError
 from .logs import logger
 from .models import TextProbeOutput, now
@@ -91,11 +92,24 @@ def bill(directory, row, *, replace=False) -> None:
     write_json(directory / BILLING_NAME, rows)
 
 
+def money_left(directory):
+    """The money the run of this call directory has left under the limit its last billed call was reserved with
+    (research.reserve_call), or None where no such budget lies above it: a probe, or a budget from before."""
+    for folder in list(directory.parents)[:3]:
+        budget = read_optional_json(folder / "budget.json")
+        if isinstance(budget, dict):
+            limit = budget.get("cost_limit_usd")
+            known = isinstance(limit, (int, float)) and not isinstance(limit, bool)
+            return round(limit - spent_usd(budget), 4) if known else None
+    return None
+
+
 def ended_row(started, *, metadata=None, error=None) -> dict:
     """The row of an ended attempt: priced from the receipt or the failure's ``billed_usd``; unpriced after a timeout
     or stall, or when the adapter says the provider may have billed model work it reported no cost for
-    (``billed_unknown``: an OpenRouter time limit, a broken connection or stream after the request was sent); free
-    otherwise (refused before any model work, such as a missing key)."""
+    (``billed_unknown``: an OpenRouter time limit, a broken connection or stream after the request was sent, a Claude
+    CLI on the key that ended without its result line); free otherwise (refused before any model work, such as a
+    missing key)."""
     usd = (metadata or {}).get("separately_billed_cost") if error is None else error.details.get("billed_usd")
     if isinstance(usd, (int, float)) and not isinstance(usd, bool) and usd >= 0:
         state = "priced"
@@ -315,12 +329,12 @@ class AdapterPool:
                                      auth="api_key", api_key=self.anthropic_key)
         raise AppError("Unbekannter Textanbieter.", code="invalid_backend", status="blocked")
 
-    def choose(self, mode, prefer, candidates, *, exclude=(), refresh=False):
+    def choose(self, mode, prefer, candidates, *, exclude=(), refresh=False, **known):
         if mode == "fixed":
             return {"provider": prefer, **candidates[prefer], "mode": "fixed", "reason": "fixed_provider",
                     "snapshots": {}, "decided_at": now()}
         return subscriptions.choose_subscription(self.settings, candidates, prefer=prefer, exclude=exclude,
-                                                 refresh=refresh)
+                                                 refresh=refresh, **known)
 
     def structured(self, prompt, output_type, directory, *, prompt_version, search=False, research=False):
         if search and self.perplexity is not None:
@@ -338,7 +352,21 @@ class AdapterPool:
             write_json(directory / "prompt_size.json", {"prompt_chars": len(prompt),
                        "limit_chars": prompt_limit(candidates["claude_code"]["model"]), "excluded": too_large})
             tried.extend(too_large)
-        choice = self.choose(mode, prefer, candidates, exclude=tried)
+        # What the choice must know of this call: providers its prompt does not fit, and those that refused it.
+        known = {"unfit": tuple(too_large)} if mode == "auto" and too_large else {}
+        try:
+            choice = self.choose(mode, prefer, candidates, exclude=tried, **known)
+        except AppError as exc:
+            codex = (exc.details.get("snapshots") or {}).get("codex_cli") or {}
+            if not known or codex.get("usable") or not (exc.details.get("snapshots") or {}):
+                raise
+            # Waiting changes nothing: no reset makes the prompt fit Claude, and Codex needs a login or an install.
+            raise AppError(f"Der Prompt ({len(prompt)} Zeichen) überschreitet das Kontextfenster von "
+                           f"{candidates['claude_code']['model']}, und Codex ist nicht nutzbar. "
+                           f"{subscriptions.describe_snapshot('codex_cli', codex)}. Codex einrichten (codex login), dann "
+                           "fortsetzen.", code="prompt_too_large", status="blocked",
+                           details={"prompt_chars": len(prompt),
+                                    "limit_chars": prompt_limit(candidates["claude_code"]["model"])}) from exc
         repeated = set()
         while True:
             # A stage with a lower level (text_settings.STAGE_EFFORT_CAPS) asks at that level and records the run's.
@@ -349,6 +377,9 @@ class AdapterPool:
             write_json(directory / "provider_choice.json", {**used, "search": search, "prompt_version": prompt_version,
                        "prompt_chars": len(prompt)})
             adapter = self.build(used)
+            if used["provider"] == "claude_api":
+                # A billed call never gets more than the run has left (review 2026-12-23: 12 USD whatever was left).
+                adapter.limit_to(money_left(directory))
             # A success clears only the quota notes made before this call started (record_claude_success).
             started = now()
             try:
@@ -361,15 +392,16 @@ class AdapterPool:
                                "retried_at": now()})
                     continue
                 choice = self.failover(exc, choice, mode=mode, prefer=prefer, candidates=candidates, tried=tried,
-                                       directory=directory)
+                                       directory=directory, known=known)
                 continue
             if choice["provider"] == "claude_code":
                 bookkeeping(subscriptions.record_claude_success, metadata.get("rate_limit"), started_at=started)
             return output, metadata
 
-    def failover(self, exc, choice, *, mode, prefer, candidates, tried, directory):
+    def failover(self, exc, choice, *, mode, prefer, candidates, tried, directory, known):
         """After a failed attempt: the subscription that takes the call over under the automatic rule, with the notes
-        the shared quota store keeps of the failure. Raises the error the call stops with otherwise."""
+        the shared quota store keeps of the failure. Raises the error the call stops with otherwise. ``known`` carries
+        what the next choice must know of this call; a quota refusal adds its reset."""
         provider = choice["provider"]
         if provider not in SUBSCRIPTION_PROVIDERS:
             raise exc
@@ -394,8 +426,10 @@ class AdapterPool:
         if mode != "auto":
             raise exc
         tried.append(provider)
+        if not unavailable and exc.details.get("blocked_until"):
+            known["refused"] = {**known.get("refused", {}), provider: exc.details["blocked_until"]}
         try:
-            alternative = self.choose(mode, prefer, candidates, exclude=tried, refresh=True)
+            alternative = self.choose(mode, prefer, candidates, exclude=tried, refresh=True, **known)
         except AppError as final:
             # Both subscriptions are out: name both resets. A blocked login keeps the quota error. A provider that is
             # unusable (an expired login, too old a CLI) beside one out of quota stops with its own error, which the
@@ -447,6 +481,10 @@ class AdapterPool:
                 found = self.perplexity.search(batch, languages=planned.languages)
             except AppError as exc:
                 bill(directory, {**row, "state": "free", "usd": None, "code": exc.code, "ended_at": now()}, replace=True)
+                # The planning step was answered, so the call keeps its charge: a resume must not take it for a killed
+                # one (research.reconcile_budget).
+                write_json(directory / "failure.json", {"code": exc.code, "message": str(exc), "provider": "perplexity",
+                                                        "prompt_version": prompt_version})
                 raise
             bill(directory, {**row, "state": "priced", "usd": found["usd"], "code": None, "ended_at": now()},
                  replace=True)

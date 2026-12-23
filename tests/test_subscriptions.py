@@ -123,6 +123,32 @@ class SubscriptionStoreTests(unittest.TestCase):
         self.assertEqual(normalized["reason"], "window_exhausted")
         self.assertEqual(normalized["resets_at"], datetime.fromtimestamp(1790109078, timezone.utc).isoformat())
 
+    def test_codex_is_ready_again_once_every_spent_window_is_reset(self):
+        """Review 2026-12-23: with the five-hour and the weekly window spent, the earlier reset was named, and a paused
+        run resumed days too early."""
+        def quota(**entries):
+            return normalize_codex_limits({"account": {"type": "chatgpt"},
+                                           "rate_limits": {"rateLimits": entries["codex"], "rateLimitsByLimitId": entries}},
+                                          checked_at="now")
+
+        def window(used, minutes, resets):
+            return {"usedPercent": used, "windowDurationMins": minutes, "resetsAt": resets}
+        spent = {"primary": window(100, 300, 1790000600), "secondary": window(100, 10080, 1790109078)}
+        self.assertEqual(quota(codex=spent)["resets_at"], datetime.fromtimestamp(1790109078, timezone.utc).isoformat())
+        # Another model's own meter beside the account's limit does not stop calls to this one.
+        open_ = {"primary": window(12, 300, 1790000600), "secondary": window(40, 10080, 1790109078)}
+        both = quota(codex=open_, codex_other={**spent, "limitId": "codex_other", "rateLimitReachedType": "x"})
+        self.assertEqual((both["available"], both["resets_at"], len(both["windows"])), (True, None, 4))
+        self.assertFalse(quota(codex=spent, codex_other=open_)["available"])
+
+    def test_a_store_that_cannot_be_written_never_stops_a_choice(self):
+        with patch.dict(os.environ, {"PLA_CODEX_LIMITS": json.dumps({"used": 5})}), \
+                patch.object(subscriptions, "update_store",
+                             side_effect=AppError("belegt", code="project_busy", status="blocked")), \
+                self.assertLogs("podcast_automate.subscriptions", "WARNING"):
+            self.assertTrue(codex_quota(self.settings, refresh=True, clock=self.clock)["available"])
+            self.assertTrue(claude_quota(refresh=True, clock=self.clock)["available"])
+
     def test_claude_login_block_and_release(self):
         quota = claude_quota(refresh=True, clock=self.clock)
         self.assertTrue(quota["available"])

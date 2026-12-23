@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from podcast_automate.episode_audio import run_episode_audio, saved_expression, tag_episode
+from podcast_automate.episode_audio import reading_hash, run_episode_audio, saved_expression, tag_episode
 from podcast_automate.errors import AppError
 from podcast_automate.expression import (ALLOWED_TAGS, BACKCHANNEL_PROMPT_VERSION, EXPRESSION_PROMPT_VERSION,
                                          ExpressionPlan, episode_tag_limit, expression_defects,
@@ -350,7 +350,7 @@ class ExpressionRecordingTests(unittest.TestCase):
         self.assertEqual(self.recording(choice, sent).status, "completed")
         self.assertEqual(sent, ["Was vergleicht es?", second.text])
 
-    def marked_recording(self, choice, sent, pool):
+    def marked_recording(self, choice, sent, pool, **options):
         """A recording through OpenRouter with ``pool`` as the text model, whose montage reports the AI marking as a
         real montage does."""
         def audio(request, **options):
@@ -367,16 +367,18 @@ class ExpressionRecordingTests(unittest.TestCase):
                 patch("podcast_automate.episode_audio.assemble", side_effect=assemble):
             build.return_value.open.side_effect = audio
             run = run_episode_audio(self.root, episode="ep_001", approve_audio=True, audio_choice=choice,
-                                    api_key="test-key")
+                                    api_key="test-key", **options)
         self.assertEqual(run.status, "completed")
         return json.loads((manifest_path(self.root, run.run_id).parent / "expression.json").read_text(encoding="utf-8"))
 
-    def test_a_tempo_or_music_remix_speaks_the_recorded_tags_again_without_new_speech(self):
+    def test_the_bulk_remix_speaks_the_recorded_tags_and_an_own_approval_the_reading(self):
         """2026-11-14: a recording that placed its own tags (no reading for it) kept them in its run folder only, so
         „Mit Musik neu zusammensetzen“ or a new tempo asked the model again and spoke every passage with other tags
-        anew, although the card promised that nothing is spoken again. A remix for the montage alone (music, tempo,
-        the AI marking) speaks the tags the recording spoke, also over a reading placed since; without a reading any new
-        recording of the same script takes them before it asks the model."""
+        anew, although the card promised that nothing is spoken again. The bulk remix for the montage alone (music,
+        tempo, the AI marking) speaks the tags the recording spoke, also over a reading placed since; without a reading
+        any new recording of the same script takes them before it asks the model. 2026-12-23: an approval given on the
+        episode's own card covers the reading shown there, so that is what it speaks; until then such a recording was
+        accepted with the new reading's hash and spoke the old tags."""
         first, second = example_script().segments
         tagged, calls, sent = "<chuckle> " + first.text, [], []
         choice = AudioChoice(provider="openrouter_gemini_tts", voices={"host_a": "Sadaltager", "host_b": "Aoede"},
@@ -390,9 +392,21 @@ class ExpressionRecordingTests(unittest.TestCase):
         never.structured = lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("no model call"))
         slower = AudioChoice.model_validate({**choice.model_dump(), "pace": {"de-DE": {"tempo": 0.9}}})
         sent.clear()
-        used = self.marked_recording(slower, sent, never)
+        used = self.marked_recording(slower, sent, never, keep_recorded_tags=True)
         self.assertEqual((used["segments"], used["source"], sent), ({first.segment_id: tagged}, "recording", []))
+        run_id = json.loads((self.root / "episodes/ep_001/audio_latest.json").read_text(encoding="utf-8"))["run_id"]
+        inputs = json.loads((manifest_path(self.root, run_id).parent / "inputs.json").read_text(encoding="utf-8"))
+        self.assertIs(inputs["keep_recorded_tags"], True, "a resume of the bulk remix keeps its rule")
+        # Another tempo, approved on the episode's own card with the reading shown there.
+        slowest = AudioChoice.model_validate({**choice.model_dump(), "pace": {"de-DE": {"tempo": 0.85}}})
+        reading = "<sigh> " + first.text
+        shown = reading_hash(self.root, "ep_001", file_hash(self.root / "episodes/ep_001/script.yaml"))
+        used = self.marked_recording(slowest, sent, never, expected_expression_hash=shown)
+        self.assertEqual((used["segments"], used["source"], sent), ({first.segment_id: reading}, "reading", [reading]))
         # Without a reading, a recording of the same script and choice speaks what the last one spoke.
+        self.marked_recording(slower, sent, never, keep_recorded_tags=True)
+        tagged = reading
+        sent.clear()
         (self.root / "episodes/ep_001/expression.json").unlink()
         used = self.marked_recording(slower, sent, never)
         self.assertEqual((used["segments"], used["source"], sent), ({first.segment_id: tagged}, "recording", []))

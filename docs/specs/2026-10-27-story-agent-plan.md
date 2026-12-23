@@ -1,7 +1,7 @@
 ---
 title: Story Agent Plan
 doc_type: plan
-status: active
+status: done
 date: 2026-10-27
 ---
 
@@ -17,7 +17,8 @@ Written for the operator and the agents who continue it. The evidence is the nar
 
 ## Status
 
-**Built and committed; step 4 ran on 2026-11-01 (V-76). Since D-184 (2026-11-01) the agent is the only writer, so
+**Done as a plan; only checks on real episodes are open ([Verification list](#5-verification-list)).** **Built and
+committed; step 4 ran on 2026-11-01 (V-76). Since D-184 (2026-11-01) the agent is the only writer, so
 the writer switch and `--writer` below are gone ([Agent-Only Writer Plan](2026-11-01-agent-only-writer-plan.md));
 open: V-65 and V-67.** The record of 2026-10-27 follows. Steps 1 to 3 were built on 2026-10-27. The operator said „Los gehts“
 after the lab reached its goal. Built: `story_agent.py` and its task document, the story stage and the teaching branch

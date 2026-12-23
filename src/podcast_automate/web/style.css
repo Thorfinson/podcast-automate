@@ -58,7 +58,8 @@
 :root{font-family:var(--font-sans);font-size:var(--fs-body);line-height:1.6;background:var(--bg);color:var(--ink)}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg)}
-body.has-strip{--bar:48px}
+/* The strip wraps on a phone, so the page measures it (syncStrip); 48 px is its height in one line. */
+body.has-strip{--bar:var(--strip,48px)}
 body.has-dock{--dock:46px}
 button,input,textarea,select{font:inherit}
 button,a,input,textarea,select{touch-action:manipulation}
@@ -131,10 +132,11 @@ button.quiet:disabled{border-color:transparent}
 .step[aria-current=page] .step-number{background:var(--action);border-color:var(--action);color:var(--action-ink)}
 .step-label{min-width:0}
 .step-label small{display:block;color:var(--console-muted);font-size:12px;line-height:1.35;margin-top:2px}
+/* The current place keeps its dark glyph on yellow; the state's light glyph is for the dark console alone. */
 .step.done:not([aria-current=page]) .step-number{color:var(--done);border-color:color-mix(in srgb,var(--done) 50%,transparent)}
-.step.running .step-number{color:#8ee3ff;border-color:#56ccf2}
-.step.decision .step-number{color:#ffb877;border-color:#f2994a}
-.step.blocked .step-number,.step.paused .step-number{color:#ff9aaa;border-color:#ff6b81}
+.step.running:not([aria-current=page]) .step-number{color:#8ee3ff;border-color:#56ccf2}
+.step.decision:not([aria-current=page]) .step-number{color:#ffb877;border-color:#f2994a}
+.step.blocked:not([aria-current=page]) .step-number,.step.paused:not([aria-current=page]) .step-number{color:#ff9aaa;border-color:#ff6b81}
 .sidebar-label{color:var(--console-muted);margin:var(--s5) 0 var(--s2) 10px}
 .project-link .step-label{font-size:14px;line-height:1.35;overflow-wrap:anywhere}
 .project-link .step-number{border-color:transparent}
@@ -146,7 +148,7 @@ button.quiet:disabled{border-color:transparent}
 .sidebar-settings{display:grid;gap:6px}
 .live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--done);margin-right:6px}
 .workspace{margin-left:var(--side);min-height:100vh;display:flex;flex-direction:column}
-.topbar{position:sticky;top:0;z-index:8;min-height:var(--bar);display:flex;align-items:center;gap:var(--s4);background:var(--run-bg);color:var(--run-ink);padding:0 var(--s6);font-size:var(--fs-small);border-bottom:1px solid color-mix(in srgb,var(--run) 30%,transparent)}
+.topbar{position:sticky;top:0;z-index:8;min-height:48px;display:flex;align-items:center;gap:var(--s4);background:var(--run-bg);color:var(--run-ink);padding:0 var(--s6);font-size:var(--fs-small);border-bottom:1px solid color-mix(in srgb,var(--run) 30%,transparent)}
 .topbar.idle{display:none}
 .project-switch{display:flex;align-items:center;gap:6px;min-width:0}
 .job-bar{display:flex;align-items:center;gap:6px var(--s3);min-width:0;font-size:var(--fs-small);flex:1 1 auto;flex-wrap:nowrap}
@@ -234,6 +236,7 @@ body.has-player .action-bar,body.has-player .composer{bottom:calc(var(--dock) + 
 .actions{display:flex;gap:var(--s3);align-items:center;flex-wrap:wrap;margin-top:18px}
 .actions .hint{flex:1;min-width:150px}
 .note{padding:var(--s3) var(--s4);background:var(--surface-2);color:var(--ink);font-size:var(--fs-small);margin:var(--s4) 0;border-radius:var(--r)}
+dd .note{display:block;margin:0}
 .notice{padding:14px 18px;border-radius:var(--r);margin-bottom:var(--s5);overflow-wrap:anywhere;border:1px solid color-mix(in srgb,var(--wait) 40%,transparent);background:var(--wait-bg);color:var(--wait-ink);position:sticky;top:calc(var(--bar) + 8px);z-index:6;box-shadow:var(--shadow)}
 .notice.ok{background:var(--done-bg);border-color:color-mix(in srgb,var(--done) 40%,transparent);color:var(--done-ink)}
 .notice.error{background:var(--stop-bg);border-color:color-mix(in srgb,var(--stop) 40%,transparent);color:var(--stop-ink)}
@@ -356,9 +359,10 @@ dd{margin:0;overflow-wrap:anywhere}
 .series-state{color:var(--muted);margin:0}
 .series-state strong{font-family:var(--font-mono);font-weight:500;color:var(--ink)}
 .series-board{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);overflow:hidden;margin-bottom:var(--s4)}
-.series-columns,.series-row{display:grid;grid-template-columns:44px minmax(0,1fr) 212px 150px;gap:var(--s4);align-items:start;padding:var(--s3) 20px}
+.series-columns,.series-row{display:grid;grid-template-columns:44px minmax(0,1fr) 240px 150px;gap:var(--s4);align-items:start;padding:var(--s3) 20px}
 .series-columns{background:var(--surface-2);font-family:var(--font-mono);font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding-top:10px;padding-bottom:10px}
 .series-columns>span:first-child{grid-column:1 / 3}
+.lifeline-key{white-space:nowrap}
 .lifeline-key,.lifeline{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
 .series-rows{list-style:none;margin:0;padding:0}
 .series-row{border-top:1px solid var(--line)}
@@ -421,6 +425,12 @@ dd{margin:0;overflow-wrap:anywhere}
 .utterance p{margin:4px 0 0;font-size:17px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere}
 .spoken-override{margin-top:4px;font-size:13px}
 .spoken-override>summary{color:var(--muted);font-size:13px;font-weight:500}
+.spoken-override.unfit>summary{color:var(--wait-ink);font-weight:600}
+.spoken-gone{margin-top:28px}
+.queue-wish{margin:2px 0 0}
+.wish-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.queue-held{margin:var(--s2) 0 var(--s5)}
+#reader-revise h3{margin-top:var(--s5)}
 .spoken-override textarea{min-height:70px;font-size:var(--fs-small)}
 .expression-tag{background:var(--surface-2);color:var(--muted);font-family:var(--font-mono);border-radius:4px;padding:0 3px;font-size:.82em;white-space:nowrap}
 .review-notes h3{font-size:15px;margin:var(--s4) 0 6px}
@@ -605,10 +615,12 @@ dd{margin:0;overflow-wrap:anywhere}
   .page-head{margin-bottom:var(--s3)}
   .doc-rail{display:contents}
   .doc-rail>:first-child{order:-1}
-  .reader-doc{display:flex;flex-direction:column}
-  .topbar{padding:0 var(--s4)}
-  .job-bar{flex-wrap:nowrap;gap:6px}
-  .job-text{flex:1 1 auto;min-width:0}
+  .reader-doc{display:flex;flex-direction:column;align-items:stretch}
+  /* What runs or stopped in full, at most two lines, and its buttons below: in one line the text shrank to a letter. */
+  .topbar{padding:6px var(--s4)}
+  .job-bar{flex-wrap:wrap;gap:2px 8px}
+  .job-text{flex:1 1 calc(100% - 24px);white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+  .job-bar button{white-space:normal;text-align:left}
   .job-bar .status-link,.job-bar .offline-mark{display:none}
   .drawer-head{min-height:38px}
   main{padding:18px var(--s4) calc(60px + var(--dock))}

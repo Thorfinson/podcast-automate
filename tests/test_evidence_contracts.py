@@ -12,7 +12,7 @@ from podcast_automate.call_activity import contract_rejection
 from podcast_automate.errors import AppError
 from podcast_automate.evidence_models import FindingSupport, ResearchObjection, SynthesisRelation
 from podcast_automate.models import Contract, EpisodeScript
-from podcast_automate.question_dependencies import ordered_tasks, invalidate_dependents
+from podcast_automate.question_dependencies import ordered_tasks, outdated_dependents
 from podcast_automate.question_research import answer_errors
 from podcast_automate.question_scope import QuestionScopeReview, scoped_plan
 from podcast_automate.research_evidence import (support_errors, concentration, validate_synthesis, validate_objection,
@@ -140,6 +140,8 @@ class EvidenceContractTests(unittest.TestCase):
         self.assertEqual(limitations[0]["finding_id"], "f_energy")
         self.assertEqual(limitations[0]["kind"], "partial_support")
         self.assertIn("The method is effective in all populations.", limitations[0]["text"])
+        # The clauses stand apart from the reason, for the script (research_quality.partly_supported).
+        self.assertEqual(limitations[0]["clauses"], ["The method is effective in all populations."])
         for verdict in ("contradicted", "insufficient_context"):
             review.finding_support[0].verdict = verdict
             with self.subTest(verdict=verdict):
@@ -158,6 +160,23 @@ class EvidenceContractTests(unittest.TestCase):
             with self.subTest(quote=quote):
                 self.assertNotIn(quotable(quote), quotable(section))
                 self.assertFalse(verbatim(quote, section))
+
+    def test_a_quote_whose_cut_turns_the_source_around_is_not_verbatim(self):
+        """Review 2026-12-23: the check compared letters only, so a quote cut out of a negated word or out of a longer
+        number passed as the source's wording."""
+        for quote, section in (("effective against it", "The drug was ineffective against it."),
+                               ("5 % of all", "It fell by 15 % of all cases."), ("5 % of all", "It fell by 1.5 % of all cases."),
+                               ("in the year 19", "in the year 1994"), ("0.3 points", "It moved by −0.3 points."),
+                               ("1020 people", "Groups of 10–20 people."), ("so", "so it is")):
+            with self.subTest(quote=quote, section=section):
+                self.assertFalse(verbatim(quote, section))
+        # The same words standing on their own elsewhere, and cuts a text layer makes, are still the source's wording.
+        for quote, section in (("effective against it", "Not ineffective: it is effective against it."),
+                               ("as money", "They count a loanas money here."), ("in 1845", "in 1845.4 The note"),
+                               ("10-20 people", "Groups of 10 – 20 people."), ("COVID-19 wave", "the COVID-\n19 wave"),
+                               ("3 tests were run", "- 3 tests were run")):
+            with self.subTest(quote=quote, section=section):
+                self.assertTrue(verbatim(quote, section))
 
     def test_a_quote_differing_only_in_guillemets_is_verbatim(self):
         # 2026-10-02: German books quote »so« and ›so‹; the model's "so" was refused and asked again.
@@ -554,15 +573,26 @@ class PrerequisiteTests(unittest.TestCase):
             with self.subTest(deps=deps), self.assertRaises(AppError):
                 ordered_tasks(tasks)
 
-    def test_transitive_invalidation_preserves_unrelated_answers(self):
+    def test_a_dependent_is_outdated_only_once_its_prerequisite_ended_with_another_answer(self):
+        """Review 2026-12-23: every dependent was sent back as soon as its prerequisite reopened, before anyone knew
+        whether that answer would change. Now it waits for the result, and only another answer outdates it."""
         tasks = self.tasks()
+        old = {"summary": "Definition"}
         state = {"plan": {"tasks": [t.model_dump() for t in tasks]}, "tasks": {
-            t.id: dict(status="verified", answer={"summary": t.id}, reopenings=[]) for t in tasks}}
-        untouched = copy.deepcopy(state["tasks"]["task_unrelated"])
-        affected = invalidate_dependents(state, ["task_definition"])
-        self.assertEqual(affected, ["task_definition", "task_synthesis"])
-        self.assertEqual(state["tasks"]["task_unrelated"], untouched)
-        self.assertEqual(state["tasks"]["task_synthesis"]["status"], "researching")
+            "task_definition": dict(status="verified", answer=old, reopenings=[]),
+            "task_synthesis": dict(status="verified", answer={"summary": "S"}, reopenings=[],
+                                   verification={"prerequisite_hashes": {"task_definition": digest(old)}}),
+            "task_unrelated": dict(status="verified", answer={"summary": "U"}, reopenings=[], verification={})}}
+        self.assertEqual(outdated_dependents(tasks, state), [])
+        definition = state["tasks"]["task_definition"]
+        for change, expected in ((dict(status="researching", answer=None), []),       # still at work
+                                 (dict(status="blocked", answer=None), []),           # no result yet: the editor decides
+                                 (dict(status="verified", answer=dict(old)), []),     # the same answer came back
+                                 (dict(status="verified", answer={"summary": "Other"}), ["task_synthesis"]),
+                                 (dict(status="blocked", answer=None, accepted_gap={"reason": "R"}), ["task_synthesis"])):
+            with self.subTest(change=change):
+                definition.update(change)
+                self.assertEqual(outdated_dependents(tasks, state), expected)
 
     def test_scope_split_replaces_parent_dependency_with_all_children(self):
         tasks = self.tasks()

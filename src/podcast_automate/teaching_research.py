@@ -12,7 +12,7 @@ from pydantic import Field
 from .prompts import instructions
 from .errors import AppError
 from .editorial import TEACHING_SCOPE, terminology
-from .models import Contract, Identifier, NonEmpty
+from .models import Contract, Identifier, NonEmpty, TopicBrief
 from .research import source_context
 from .research_models import Evidence, Finding, ResearchDiscovery, SourceIndex, admissible
 from .evidence_models import ClaimContract, FindingSupport, SourceAssessment
@@ -119,6 +119,12 @@ def bindings(work, config, entry, dossier):
     return {binding(config, entry, dossier), *(digest({"version": VERSION, "config": brief.model_dump(),
                                                        "episode": entry.model_dump(), "dossier": dossier.model_dump()})
                                               for brief in (config, started))}
+
+
+def started_brief(work, config):
+    """The brief the run in ``work`` started with (its project_snapshot.yaml), or ``config`` where it kept none."""
+    snapshot = work / "project_snapshot.yaml"
+    return TopicBrief.model_validate(read_yaml(snapshot)) if snapshot.is_file() else config
 
 
 def named_question(text, questions):
@@ -567,7 +573,9 @@ def research_foundations(root, work, config, entry, dossier, invoke, *, current_
 def apply_foundations(root, work, config, entries, dossier, context, sources, carried=()):
     """The dossier, context and source index with every verified supplement of ``entries`` applied: first those of the
     runs in ``carried`` (the earlier runs a revision carries, oldest first), then this run's own. Each supplement is
-    checked against the binding of the run that made it."""
+    checked against the binding of the run that made it: a carried one against the brief its own run started with, since
+    it belongs to that run whatever the brief says today (2026-12-23 review: a changed voice, style or length refused
+    every revision of the podcast with invalid_supplement, 101 of 101 receipts)."""
     augmented, extended, index = dossier.model_copy(deep=True), copy.deepcopy(context), sources.model_copy(deep=True)
     output_files = []
     for origin, entry, directory in [(w, e, p) for w in (*carried, work) for e in entries
@@ -576,7 +584,10 @@ def apply_foundations(root, work, config, entries, dossier, context, sources, ca
         if not receipt_path.exists():
             continue
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-        if receipt["binding"] not in bindings(origin, config, entry, dossier):
+        accepted = bindings(origin, config, entry, dossier)
+        if origin != work:
+            accepted |= bindings(origin, started_brief(origin, config), entry, dossier)
+        if receipt["binding"] not in accepted:
             raise AppError("Die Nachrecherche passt nicht zum freigegebenen Plan.", code="invalid_supplement", status="blocked")
         required = {(directory / name).relative_to(root).as_posix() for name in REQUIRED_FILES}
         if not required <= receipt.get("outputs", {}).keys():

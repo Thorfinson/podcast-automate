@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+from functools import cached_property
 
 from .call_activity import CALL_SUBJECT
 from .content_text import text as wording
@@ -26,13 +27,14 @@ from .research_evidence import single_group_findings
 from .research_gap_probe import coverage_terms, gap_id, hit_sources, probe, settle, statuses, unread
 from .research_ledger import read_value
 from .research_patches import corrected_call, re_asked
+from .research_quality import partly_supported
 from .run_budget import effective_limits
 from .runner import manifest_path, run_observer
 from .script_advisories import dialogue_shape
 from .script_artifacts import SPOKEN_WORDS_PER_MINUTE, publish_scripts, script_metrics
 from .script_budget import ensure_script_budget
 # NOTED_CATEGORIES: review points that stop nothing once repairs are spent; shared with progress and projection.
-from .script_checkpoints import NOTED_CATEGORIES, series_adoption
+from .script_checkpoints import NOTED_CATEGORIES, finished, series_adoption
 from .script_checks import (RELAXED_REVIEW_VERSIONS, SCRIPT_REVIEW_VERSION, checked_series_plan, episode_limits,
                             episode_sources, planning_dossier, quotation_errors, research_limits,
                             script_review_signature, validate_script)
@@ -41,7 +43,7 @@ from .script_evidence import (SCRIPT_EVIDENCE_INSTRUCTIONS, is_claim_drift, sett
 from .script_models import KnowledgeModel, ScriptReview, SeriesPlan, episode_findings
 from .series_review import assess_series, load_series_review, require_passing_series, reviewed_scripts
 from .storage import atomic_text, digest, file_hash, file_lock, read_optional_json, read_text, write_json
-from .story_agent import orientation, story_entry, used_documents
+from .story_agent import orientation, require_writer, story_entry, used_documents
 from .story_agent import write_episode as story_episode
 from .teaching import EDITORIAL_REVIEW_VERSION, prerequisite_context
 from .teaching_research import apply_foundations, named_question, research_foundations
@@ -49,9 +51,14 @@ from .teaching_research import apply_foundations, named_question, research_found
 # research.PLAIN_LANGUAGE without its terminology rule, which the script lane takes from the project (plain_language).
 PLAIN_WORDING = fragment("plain_language")
 MAX_REVIEW_REPAIRS = 3
-STORY_REPAIR_VERSION = "story_review_repair.v3-source-refs"
+# v4 (2026-12-23 review): the repair is told the quotation limit its check applies, and the clauses of a finding its
+# passages do not cover.
+STORY_REPAIR_VERSION = "story_review_repair.v4-limits"
 # The script review of a story agent's episode adds the corpus rule (prompts/script_review_corpus.txt, D-182).
 STORY_REVIEW_SUFFIX = "+corpus"
+# A review of an episode whose findings hold clauses their passages do not cover also gets those and their rule
+# (prompts/script_review_uncovered.txt). Only the call's tag names it: a verdict saved before stands.
+UNCOVERED_SUFFIX = "+uncovered"
 # Attempts one episode's correction of a series review gets before its evidence check rejects it (repair_series).
 SERIES_REPAIR_ATTEMPTS = 2
 # A new issue on a segment no repair touched blocks a follow-up review only as one of these.
@@ -87,6 +94,10 @@ def saved_verdict_stands(version, review=None):
         return True
     return (review is not None and not review_blocks(review) and
             version in {earlier + STORY_REVIEW_SUFFIX for earlier in RELAXED_REVIEW_VERSIONS})
+
+
+# A probe row nobody has to read any more: answered by a supplement, or read and still a gap.
+SETTLED_PROBES = frozenset({"resolved", "hits_read_confirmed"})
 
 
 def source_limited(issue):
@@ -194,6 +205,7 @@ class ScriptRun:
         # The OpenRouter key for the Jev gap probe; only in memory, and only a run that asked for the probe uses it.
         self.probe_key = probe_key
         self._research_limits = None
+        self._writer_checked = False
 
     # --- shared helpers -------------------------------------------------------------------------
 
@@ -222,6 +234,13 @@ class ScriptRun:
             saved = json.loads(gate.read_text(encoding="utf-8")) if gate.is_file() else {}
             self._research_limits = research_limits(saved if isinstance(saved, dict) else {}, self.base_dossier)
         return self._research_limits
+
+    @cached_property
+    def uncovered(self):
+        """Per finding, the clauses of its statement the research's own review found not covered by the cited passages
+        (research_quality.partly_supported): the agent and the script review are told them. Also for a dossier finished
+        before it kept them itself; 2026-12-23 review: 2,381 published passages rest on such findings."""
+        return partly_supported(self.base_dossier, manifest_path(self.root, self.research_id).parent)
 
     def stated_limits(self):
         """The research limits writing and the script review get: every one the research noted, except one whose gap
@@ -285,6 +304,15 @@ class ScriptRun:
                                     series_review=bool(self.series_review_version) and self.episode is None
                                     and not self.plan_only, root=self.root)
 
+    def check_writer(self, entries=()):
+        """Before a stage's first paid call: the story agent, which writes every episode, has to be able to start
+        (story_agent.require_writer), unless the episodes in ``entries`` are written already."""
+        if self._writer_checked or self.manifest.stages["story"].status == "completed" or (
+                entries and all(finished(self.work, entry.episode_id, "story") for entry in entries)):
+            return
+        require_writer(self)
+        self._writer_checked = True
+
     def stages(self):
         return {"planning": self.planning, "teaching": self.teaching, "story": self.story, "review": self.review,
                 "publish": self.publish}
@@ -293,6 +321,7 @@ class ScriptRun:
 
     def planning(self):
         self.check_budget([])
+        self.check_writer()
         config, dossier = self.config, self.dossier
         brief = {key: value for key, value in config.model_dump(mode="json").items() if key in PLANNING_BRIEF}
         limits = self.research_limits()
@@ -341,6 +370,7 @@ class ScriptRun:
         no teaching design since D-184."""
         plan, entries = self.selected()
         self.check_budget(entries)
+        self.check_writer(entries)
         outputs = []
         for entry in entries:
             directory = self.work / "teaching" / entry.episode_id
@@ -396,8 +426,9 @@ class ScriptRun:
     def jev_proposals(self, gaps):
         """Jev's candidate sections for every gap, from one scan of the corpus (jev.scan), at most jev.MAX_REQUESTS
         requests (D-172). The answers are kept in ``jev_scan.jsonl``, so a stop mid-scan resumes where it was;
-        ``jev_probe.json`` reports progress and cost."""
-        from .jev import JevClient, scan
+        ``jev_probe.json`` reports progress and cost. What another script run of the same research already asked is
+        read from its file (earlier_scans, jev.known_answers) and costs nothing again."""
+        from .jev import JevClient, known_answers, scan
         report = self.work / "jev_probe.json"
         limit = self.limits().cost_usd
         if limit is not None:
@@ -413,7 +444,8 @@ class ScriptRun:
                 write_json(report, {**state, "done": done, "total": total})
         try:
             found, summary = scan(JevClient(self.probe_key), self.sources, gaps, self.work / "jev_scan.jsonl",
-                                  progress=progress, gap_terms=coverage_terms(self.dossier))
+                                  progress=progress, gap_terms=coverage_terms(self.dossier),
+                                  known=known_answers(self.earlier_scans(), {s.id for s in self.base_sources.sources}))
         except AppError:
             write_json(report, {**state, "status": "stopped"})
             raise
@@ -422,6 +454,30 @@ class ScriptRun:
         # The scan's money counts into the run's spending once it is complete (D-148).
         settle_external(self.work, "jev_probe", summary.get("cost_usd"))
         return found
+
+    def earlier_scans(self):
+        """The Jev answers the project's other script runs of this research keep, oldest run first: of every completed
+        scan that asked the questions a scan asks today (JEV_PROBE_VERSION)."""
+        from .jev import JEV_PROBE_VERSION
+
+        def saved(work, name, key):
+            return (read_optional_json(work / name) or {}).get(key)
+        return [path for path in sorted((self.root / "runs").glob("run_*/jev_scan.jsonl")) if path.parent != self.work
+                and saved(path.parent, "script_request.json", "research_run") == self.research_id
+                and saved(path.parent, "jev_probe.json", "version") == JEV_PROBE_VERSION]
+
+    def settled_before(self):
+        """This episode's gaps that the runs a revision carries (carried_runs) have settled, by gap id: their
+        supplements are this revision's material too, so a gap one of them read or resolved stands as it was settled
+        and is not probed again.
+        2026-12-23 review: every revision probed anew, so all four real ones researched settled gaps a second time, and
+        a limit the published episode's supplement had answered came back as one to state."""
+        settled = {}
+        for work in carried_runs(self.root, self.revision):
+            for row in read_optional_json(work / "gap_probes.json") or []:
+                if isinstance(row, dict) and row.get("settled_by") == self.episode and row.get("status") in SETTLED_PROBES:
+                    settled[row["gap_id"]] = row
+        return settled
 
     def episode_source_ids(self, entry):
         """The sources this episode's findings cite; hits elsewhere are not its reading."""
@@ -469,8 +525,9 @@ class ScriptRun:
             if rows != saved:
                 write_json(path, rows)
             return rows
-        rows = []
-        gaps = self.knowledge_gaps()
+        gaps, before = self.knowledge_gaps(), self.settled_before()
+        rows = [before[gap_id] for gap_id in gaps if gap_id in before]
+        gaps = {gap_id: text for gap_id, text in gaps.items() if gap_id not in before}
         proposals = None
         if self.execution.jev_probe and gaps:
             try:
@@ -564,7 +621,9 @@ class ScriptRun:
             sections = [{"reference": f"{source.id}#{s.id}", "text": s.text, "page": s.page}
                         for s in source.sections if f"{source.id}#{s.id}" in wanted]
             if sections:
+                # ``citation`` as in script_checks.episode_sources: a provided work is no note of the editor's.
                 pinned.append({"source_id": source.id, "title": source.title, "url": source.final_url,
+                               **({"citation": source.citation} if source.citation else {}),
                                "total_sections": len(source.sections), "sections": sections})
         return pinned
 
@@ -699,13 +758,23 @@ class ScriptRun:
                                  *(section for section in document["sections"] if section["reference"] not in present)]
         return sources
 
-    def script_errors(self, draft, entry):
-        """validate_script, and for an assembled dossier the quotation rule over the passages the writer was given:
-        at most 25 words of one source per episode (script_checks.quotation_errors)."""
+    def script_errors(self, draft, entry, *, corpus=True, before=None):
+        """validate_script, and the quotation rule as the session's own check counts it (story_agent.draft_errors): at
+        most 25 words of one source per episode, over the corpus sections the agent used and, for an assembled dossier,
+        the passages it was given (script_checks.quotation_errors).
+
+        A draft saved while the given passages alone were counted is held to that count (``corpus`` false), so no
+        saved draft is stranded; and a repair of ``before`` is not refused for a source that draft already quoted too
+        long, in segments the repair may not touch."""
         errors = validate_script(draft, entry, roles=host_roles_of(getattr(self, "config", None)),
                                  rate=getattr(self, "rate", SPOKEN_WORDS_PER_MINUTE))
         if self.dossier.assembled:
-            errors += quotation_errors(draft, episode_sources(entry, self.dossier, self.context, self.sources))
+            quotable = self.review_sources(entry) if corpus else episode_sources(
+                entry, self.dossier, self.context, self.sources)
+        else:
+            quotable = used_documents(self.work / "story" / entry.episode_id, self.root)[0] if corpus else []
+        over = {error.split(":", 1)[0] for error in quotation_errors(before, quotable)} if before is not None else set()
+        errors += [error for error in quotation_errors(draft, quotable) if error.split(":", 1)[0] not in over]
         cited = [(segment.segment_id, ref) for segment in draft.segments for ref in segment.source_refs]
         if cited:
             # The sections the review is given: the findings' passages and those the agent recorded using (D-182).
@@ -771,13 +840,15 @@ class ScriptRun:
                     # today's review blocked and its repairs failed, and published with the old verdict (2026-11-14
                     # review).
                     passed = None
-                if self.script_errors(draft, entry):
+                if self.script_errors(draft, entry, corpus=False):
                     raise AppError("Gespeicherter Review-Entwurf ist ungültig.", code="invalid_script", status="blocked")
         if result is None and repairs == 0 and previous is None:
             # The agent's draft as it reached the review: held to the run's own checks of it (structure, citations,
             # the quotation limit, the sections the review is given), not only to the session's (2026-11-14 review:
             # the session's final check read files the session could write).
-            errors = self.script_errors(draft, entry)
+            # A draft accepted before its session counted the material and the corpus together names no version.
+            counted = "version" in (read_optional_json(draft_file.with_suffix(".checkpoint.json")) or {})
+            errors = self.script_errors(draft, entry, corpus=counted)
             if errors:
                 raise AppError("Die Fassung des Erzähl-Agenten verletzt die Skriptprüfungen: " + " ".join(errors),
                                code="story_agent_failed", status="blocked")
@@ -874,7 +945,7 @@ class ScriptRun:
              "editable_segments": sorted(allowed)}, ensure_ascii=False)
 
         def check(answer):
-            errors = [*self.script_errors(answer, entry), *scope_errors(draft, answer, allowed)]
+            errors = [*self.script_errors(answer, entry, before=draft), *scope_errors(draft, answer, allowed)]
             if errors:
                 write_json(self.work / f"{entry.episode_id}_review_errors.json", errors)
                 raise AppError("Die Reparatur verletzt ihre Vorgaben. " + " ".join(errors), code="invalid_script",
@@ -924,6 +995,10 @@ class ScriptRun:
         # A story agent's segments may cite the corpus sections they tell from (Segment.source_refs, D-182).
         task = instructions("script_review") + " " + instructions("script_review_corpus")
         version = SCRIPT_REVIEW_VERSION + STORY_REVIEW_SUFFIX
+        uncovered = {f["id"]: self.uncovered[f["id"]] for f in payload["findings"] if self.uncovered.get(f["id"])}
+        if uncovered:
+            payload["not_covered_by_source"] = uncovered
+            task, version = task + " " + instructions("script_review_uncovered"), version + UNCOVERED_SUFFIX
         if follow_up:
             # A drift issue is judged again by this review's claim check of its segment, not handed over to be reported
             # again: copied back as a previous issue, a correct segment stayed blocked round after round (2026-10-03).

@@ -2,7 +2,7 @@
 title: Quality
 doc_type: quality
 status: current
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-23
 covers:
   - src/podcast_automate/script_checks.py
   - src/podcast_automate/script_advisories.py
@@ -192,7 +192,8 @@ The fixture projects originally planned for evaluation (`fixtures/simple_topic`,
    with a fake story agent, series) with simulated model responses that run through the complete flow including
    resume, budget and approvals; which suite to run when is in [AGENTS.md](../AGENTS.md);
 2. the cases under `evals/` (list below) with frozen corpora, expected verdicts, deliberately faulty cases and clean
-   controls, which run by hand, partly with real model calls and partly as offline replay;
+   controls. They run by hand, partly with real model calls and partly as offline replay; the offline replay of
+   `research_evidence` also runs in the test suite (`tests/test_evals.py`);
 3. the sample series of September 2026 as a regression case.
 
 The evals that measured only the writing prompt's path (`evals/dialogue_polishing`, `evals/narration`,
@@ -214,9 +215,9 @@ The cases under `evals/`, each with a README on how to run it:
   gives the story agent what it needs: one brief researched with at most 12 and at most 4 sub-questions, one agent
   episode each, judged by the lab's v3 judge (kept in its `judge.py`); real research and script runs on the
   subscription.
-- [`research_evidence/`](../evals/research_evidence/README.md): an offline contract check of the evidence gate on 14
-  fixed, fictional cases (eight with seeded defects, six clean controls), labelled by the implementation agent (see
-  V-5).
+- [`research_evidence/`](../evals/research_evidence/README.md): an offline contract check of the evidence gate on 15
+  fixed, fictional cases: eight with seeded defects the gate must reject, one partly supported finding that may pass
+  only with its uncovered clause recorded, and six clean controls; labelled by the implementation agent (see V-5).
 - [`research_refinement/`](../evals/research_refinement/README.md): targeted research and resume, through regression
   tests of the regular suite and a read-only check of a saved source set; no model calls.
 - [`web_search/`](../evals/web_search/README.md): whether the [Perplexity search](ARCHITECTURE.md#web-search-through-perplexity)

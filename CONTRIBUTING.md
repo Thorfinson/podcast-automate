@@ -54,20 +54,22 @@ formatter: keep the style of the file you edit.
 
 ## Run the tests
 
-There are two suites: the Python suite (about 1,380 tests, about 11 minutes; `python scripts/test_shards.py --run 1 3`
-runs a third of it) and the browser-logic suite (about 250 tests, about a second). Their commands, the Windows
+There are two suites: the Python suite (about 1,560 tests, about 11 minutes; `python scripts/test_shards.py --run 1 3`
+runs a third of it) and the browser-logic suite (about 280 tests, about 2 seconds). Their commands, the Windows
 PATH line for FFmpeg and which tests a change selects are in AGENTS.md:
 
 - [The two suites](AGENTS.md#the-two-suites): commands and requirements.
 - [When to run what](AGENTS.md#when-to-run-what) and [Choosing what to run](AGENTS.md#choosing-what-to-run): the
   focused tests during work, and both suites in full before a pull request.
-- [Source module to test modules](AGENTS.md#source-module-to-test-modules): which test modules guard which module.
+- [Source module to test modules](AGENTS.md#source-module-to-test-modules): which test modules guard which module. A new
+  test module or a new import in one goes into that map; `python scripts/test_map.py --check` says what is missing.
 
 **The fast loop while you work:** run only the test modules mapped to the module you changed, for example
 `python -m unittest tests.test_spoken_forms tests.test_audio`, and the browser suite after any change to `web/`. That
 takes seconds to a few minutes. Before the pull request, run both suites in full once; CI runs them again on every push.
 
-CI runs the lint job and, unless a change touches only docs and other files no test reads, both suites on one runner,
+CI runs the lint job (Ruff, a check that the test map in AGENTS.md names every test module that imports a source
+module, and the browser script's syntax) and, unless a change touches only docs and other files no test reads, both suites on one runner,
 Linux with Python 3.13, the Python suite in three shards, each leg after a check that FFmpeg is on PATH; the checks
 `lint` and `tests passed` must pass. A renamed file counts at its old and its new path, and `README.md` and `LICENSE`
 count as inputs of the package build, so a change to them runs the tests (D-242). A pull request's superseded run is
@@ -131,7 +133,7 @@ Versions follow [Semantic Versioning](https://semver.org/); while the version is
 behaviour, and the CHANGELOG says how. Only the maintainer releases: move the `[Unreleased]` entries of
 [CHANGELOG.md](CHANGELOG.md) under a new `## [X.Y.Z] - YYYY-MM-DD` section, set the same version in `pyproject.toml`,
 and once that commit's checks passed on `main`, push the tag `vX.Y.Z`. Tags `v*` are protected: only the maintainer
-creates them. The [release workflow](.github/workflows/release.yml) then builds and checks the package, runs both
+creates them. The [release workflow](.github/workflows/release.yml) refuses a tag whose commit is not on `main`, lints, builds and checks the package, runs both
 suites against the built wheel on Linux, macOS and Windows and creates the GitHub release with the CHANGELOG section and the built wheel and
 sdist attached. Releases stay on GitHub; nothing is published to PyPI
 ([Release a version](docs/OPERATIONS.md#release-a-version)).

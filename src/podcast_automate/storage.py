@@ -21,6 +21,9 @@ OPERATIONAL_FIELDS = ("runtime", "research_limits")
 # Fields the research lane never reads (checked with grep on 2026-10-02): voices, audio and text defaults, host names;
 # the third host (D-179) since 2026-10-12.
 RESEARCH_OPERATIONAL_FIELDS = ("voice_profile", "tts_backend", "text_backend", "host_names", "third_host")
+# The runtime fields that decide what a local Qwen take sounds like (qwen_worker.segment_settings). An audio approval
+# binds them (approval_hash); every other runtime field only steers how a run works.
+QWEN_SOUND_FIELDS = ("tts_model", "tts_revision", "tts_device", "tts_attention", "seed")
 
 
 def digest(data: object) -> str:
@@ -75,6 +78,28 @@ def project_hash(config: TopicBrief) -> str:
     if data.get("host_names") is None:
         data.pop("host_names", None)
     return digest(data)
+
+
+def approval_hash(config: TopicBrief) -> str:
+    """What an audio approval binds of the brief: ``project_hash`` without the operational fields, but with the ones
+    that decide a Qwen take's sound (QWEN_SOUND_FIELDS).
+
+    The research limits and the time limit of one model call hold for every project (load_project), and saving them on
+    the settings page refused every queued recording of every project as ``inputs_changed`` (review 2026-12-23).
+    """
+    data = config.model_dump(mode="json")
+    if data.get("host_names") is None:
+        data.pop("host_names", None)
+    for key in OPERATIONAL_FIELDS:
+        data.pop(key, None)
+    data["sound"] = {key: getattr(config.runtime, key) for key in QWEN_SOUND_FIELDS}
+    return digest(data)
+
+
+def approves_brief(expected: object, config: TopicBrief) -> bool:
+    """Whether an audio approval's ``config_hash`` still names this brief: as ``approval_hash``, or as the
+    ``project_hash`` that the page shows and that approvals queued before 2026-12-23 hold."""
+    return expected in (approval_hash(config), project_hash(config))
 
 
 def file_hash(path: Path) -> str:
@@ -139,9 +164,10 @@ def write_json(path: Path, data: object) -> None:
 
 
 def read_optional_json(path: Path, default=None):
-    """Read a best-effort status snapshot; missing or unreadable data is optional."""
+    """Read a best-effort status snapshot; missing or unreadable data is optional. A writer replacing the file at
+    that instant is waited out (read_text), so a job or a queue is never taken for absent because of it."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(read_text(path))
     except (OSError, ValueError):
         return default
 
@@ -157,7 +183,8 @@ YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 def read_yaml(path: Path) -> dict:
     try:
-        data = yaml.load(path.read_text(encoding="utf-8"), Loader=YAML_LOADER)
+        # read_text: the Studio polls run_manifest.yaml while its worker replaces it.
+        data = yaml.load(read_text(path), Loader=YAML_LOADER)
     except (OSError, yaml.YAMLError) as exc:
         raise AppError(f"Datei nicht lesbar: {path}", code="invalid_project", status="blocked") from exc
     if not isinstance(data, dict):

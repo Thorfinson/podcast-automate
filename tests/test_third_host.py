@@ -100,6 +100,14 @@ class ScriptTests(unittest.TestCase):
         # host_c in a project of two hosts is a defect the writer corrects.
         self.assertTrue(validate_script(with_third(script), entry, check_duration=False))
 
+    def test_an_episode_of_three_hosts_stays_readable_in_a_brief_that_has_two_again(self):
+        """2026-12-23 review: the transcript of an earlier episode, which the next one's session reads, ended on the
+        speaker the brief no longer names."""
+        from podcast_automate.script_artifacts import render_script
+        text = render_script(with_third(fixtures.example_script()), host_labels(TopicBrief(topic="Geld")))
+        self.assertIn("**host_c:** Bei uns in Ur", text)
+        self.assertIn("**Host A:**", text)
+
     def test_the_cast_reaches_three_host_prompts_only(self):
         self.assertEqual(cast_note(TopicBrief(topic="Geld")), "")
         self.assertIs(host_roles(TopicBrief(topic="Geld")), HOST_ROLES)
@@ -288,6 +296,37 @@ class ThreeHostScriptRunTests(fixtures.ScriptProjectCase):
         quality = read_yaml(self.root / "reports/script_quality.yaml")
         self.assertEqual(quality["host_roles"]["host_c"], EA_NASIR["role"])
 
+    def test_an_episode_of_two_hosts_can_be_revised_for_three_and_back(self):
+        """2026-12-23 review: revising an episode checked its published text against the hosts of today, so a brief that
+        gained a third host refused every revision of the episodes written before."""
+        three = read_yaml(self.root / "project.yaml")
+        two = {key: value for key, value in three.items() if key != "third_host"}
+        folder = self.root.parent / "two_hosts"
+        folder.mkdir()
+        agent = patch("podcast_automate.claude_code.claude_command",
+                      return_value=fixtures.fake_agent(folder, fixtures.example_script()))
+
+        def revision_of(run):
+            path = self.root / "runs" / run.run_id / "story/ep_001/material.json"
+            return json.loads(path.read_text(encoding="utf-8"))["revision"]
+        with patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=self.model):
+            with agent:
+                write_yaml(self.root / "project.yaml", two)
+                self.assertEqual(run_script(self.root).status, "completed")
+            write_yaml(self.root / "project.yaml", three)
+            joined = run_script(self.root, revise="ep_001", feedback="Ea-nasir soll mitreden.")
+            self.assertEqual(joined.status, "completed", {k: v.error for k, v in joined.stages.items() if v.error})
+            self.assertEqual(revision_of(joined)["published_hosts"], ["host_a", "host_b"])
+            script = EpisodeScript.model_validate(read_yaml(self.root / "episodes/ep_001/script.yaml"))
+            self.assertEqual({segment.speaker_id for segment in script.segments}, {"host_a", "host_b", "host_c"})
+            again = run_script(self.root, revise="ep_001", feedback="Kürzer.")
+            self.assertNotIn("published_hosts", revision_of(again))
+            with agent:
+                write_yaml(self.root / "project.yaml", two)
+                left = run_script(self.root, revise="ep_001", feedback="Wieder zu zweit.")
+        self.assertEqual(left.status, "completed", {k: v.error for k, v in left.stages.items() if v.error})
+        self.assertEqual(revision_of(left)["published_hosts"], ["host_a", "host_b", "host_c"])
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg not installed")
     def test_a_google_recording_speaks_the_third_host_in_passages_of_two(self):
         with patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=self.model):
@@ -319,6 +358,41 @@ class ThreeHostScriptRunTests(fixtures.ScriptProjectCase):
         voiced = AudioChoice.model_validate(choice).for_hosts(read_yaml_brief(root))
         self.assertEqual(len(check_google_rows(root, script, tts, voiced, "de-DE")), len(bodies))
 
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg not installed")
+    def test_an_episode_is_recorded_with_the_hosts_it_was_written_for(self):
+        """2026-12-23 review (D-288): a recording held every script to the hosts of today, so a brief that gained a third
+        host refused each episode written before with „Skript und geprüfte Recherche passen nicht zusammen“."""
+        three = read_yaml(self.root / "project.yaml")
+        two = {key: value for key, value in three.items() if key != "third_host"}
+        folder = self.root.parent / "two_hosts"
+        folder.mkdir()
+        write_yaml(self.root / "project.yaml", two)
+        with patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=self.model), \
+                patch("podcast_automate.claude_code.claude_command",
+                      return_value=fixtures.fake_agent(folder, fixtures.example_script())):
+            self.assertEqual(run_script(self.root).status, "completed")
+        write_yaml(self.root / "project.yaml", three)
+        root = self.root.resolve()
+        # ElevenLabs has no voice of its own for a third host; an episode that has none needs none.
+        choice = {"provider": "elevenlabs_tts", "voices": ELEVEN_VOICES, "expression": False}
+        with patch("podcast_automate.elevenlabs_speech.build_opener") as build:
+            build.return_value.open.side_effect = dialogue_answer
+            run = run_episode_audio(root, episode="ep_001", approve_audio=True, audio_choice=choice,
+                                    elevenlabs_key=ELEVEN_KEY)
+            self.assertEqual(run.status, "completed")
+        report = json.loads((root / "episodes/ep_001/audio_latest.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["voices"], ELEVEN_VOICES)
+        row = Studio(root.parent).episode_rows(root, read_yaml_brief(root), AudioChoice.model_validate(choice))[0]
+        self.assertEqual((row["audio_current"], row["audio_stale"]), (True, []))
+        # The other way round the project lacks the voice the episode needs, and the recording says so.
+        with patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=self.model):
+            self.assertEqual(run_script(root, revise="ep_001", feedback="Ea-nasir soll mitreden.").status, "completed")
+        write_yaml(root / "project.yaml", two)
+        with self.assertRaises(AppError) as stop:
+            run_episode_audio(root, episode="ep_001", approve_audio=True, audio_choice=choice,
+                              elevenlabs_key=ELEVEN_KEY)
+        self.assertEqual(stop.exception.code, "third_host_missing")
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg not installed")
     def test_an_elevenlabs_recording_speaks_all_three_hosts_in_one_passage(self):

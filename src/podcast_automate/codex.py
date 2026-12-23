@@ -267,7 +267,7 @@ class CodexAdapter:
             activity.finish("interrupted")
             raise
         events = []
-        for line in result.stdout.splitlines():
+        for line in result.stdout.split("\n"):
             try:
                 event = provider_json(line)
             except json.JSONDecodeError:
@@ -323,8 +323,11 @@ class CodexAdapter:
             raise failure from exc
         if search and not search_requests:
             activity.finish("search_not_observed")
-            raise AppError("Kein Websuch-Ereignis im Codex-Lauf nachgewiesen. Recherche nicht übernommen.",
-                           code="search_not_observed", status="blocked")
+            failure = AppError("Kein Websuch-Ereignis im Codex-Lauf nachgewiesen. Recherche nicht übernommen.",
+                               code="search_not_observed", status="blocked")
+            # Charged model work: without this receipt a resume refunded the call (research.reconcile_budget).
+            write_json(directory / "failure.json", {"code": failure.code, "message": str(failure), **receipt})
+            raise failure
         try:
             version = run_process(self.command() + ["--version"], timeout=20,
                                   env=subscription_environment())

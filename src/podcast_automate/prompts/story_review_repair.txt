@@ -8,7 +8,10 @@ every other segment stays exactly as it is, word for word, in its order. Fix eac
 fewest changes the material allows: say what the cited passage says, attribute a version to whose
 account it is, state a limit where the claim is used, cite in source_refs the section of material.sections
 that holds a statement, cut a detail no passage holds, or, for an episode too long, cut the detours and
-repeated explanations rather than the scenes that carry the story. Keep the telling, the scenes and the
+repeated explanations rather than the scenes that carry the story. A finding's not_covered_by_source names the parts
+of its statement its passages do not say: never tell those as what the source shows. Quote at most 25
+words of one source word for word over the whole episode, what the untouched segments quote included,
+and say the rest in the hosts' own words. Keep the telling, the scenes and the
 voices, and the length unless an issue asks to change it; never add a fact, a person or a scene the
 material does not hold, and keep every core finding cited in knowledge_refs and every section in
 source_refs where it stood unless its statement goes. Return the complete episode.

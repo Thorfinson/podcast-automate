@@ -1,7 +1,7 @@
 ---
 title: Narration Plan
 doc_type: plan
-status: active
+status: done
 date: 2026-10-23
 ---
 
@@ -19,7 +19,8 @@ open. (why: D-180)
 
 ## Status
 
-**Built on 2026-10-23 and committed (cfee6fb). On 2026-11-01 the narration review, the dialogue polishing, the
+**Done as a plan; only checks on real episodes are open ([Verification list](#5-verification-list)).** **Built on
+2026-10-23 and committed (cfee6fb). On 2026-11-01 the narration review, the dialogue polishing, the
 teaching design and `evals/narration` went with the writing prompt (D-184).** What stays: the research's story rules
 (prompt generation 4), the story material and the story research before each episode, and the core limit
 (`script_checks.CORE_MINUTES`). V-60 and V-61 are dropped with D-184; V-58, V-59 and V-64 stay open, V-62 and V-63 in

@@ -9,12 +9,18 @@ A source module that no test names directly is listed at the end with the source
 it and the test modules reached through them.
 
 Run from the repository root:  python scripts/test_map.py
+
+With --check it compares the raw list with the curated map of AGENTS.md instead and exits with 1 when that map lacks
+a test module, has no line for a source module or names a test module that is gone. CI's lint job runs it: the map
+decides which tests a change runs, so an entry missing there is a test nobody runs.
 """
 
 from __future__ import annotations
 
 import ast
 import collections
+import fnmatch
+import re
 import sys
 from pathlib import Path
 
@@ -22,6 +28,9 @@ ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = "podcast_automate"
 SOURCE = ROOT / "src" / PACKAGE
 TESTS = ROOT / "tests"
+MAP_HEADING = "## Source module to test modules"
+# Editing one of these selects the full Python suite, so their lines list no modules (AGENTS.md, "When to run what").
+FULL_SUITE = frozenset({"errors", "models", "runner", "storage"})
 
 
 def source_modules() -> list[str]:
@@ -110,10 +119,56 @@ def reached_through(module: str, mapping: dict[str, set[str]], importers: dict[s
     return via, tests
 
 
-def main() -> int:
+def curated_mapping(text: str, modules: set[str]) -> dict[str, set[str]]:
+    """The map in AGENTS.md: per source module every test module that the list items naming it left of their arrow
+    name on the right. `research_*` stands for every module of that pattern."""
+    section = text.replace("\r\n", "\n").partition(MAP_HEADING + "\n")[2].partition("\n## ")[0]
+    mapping: dict[str, set[str]] = collections.defaultdict(set)
+    for item in re.split(r"^- ", section, flags=re.MULTILINE)[1:]:
+        left, arrow, right = item.partition("\n\n")[0].partition("→")
+        if not arrow:
+            continue
+        tests = set(re.findall(r"`(test_\w+)`", right))
+        for pattern in re.findall(r"`([a-z_]+\*?)`", left):
+            for module in fnmatch.filter(modules, pattern):
+                mapping[module] |= tests
+    return mapping
+
+
+def map_gaps(curated: dict[str, set[str]], raw: dict[str, set[str]], modules: set[str], tests: set[str]) -> list[str]:
+    """What the curated map lacks against the raw list, one line per source module, and the test modules it names
+    that do not exist. What it names beyond the raw list is its purpose (transitive dependents) and never a gap."""
+    gaps = []
+    for module in sorted(modules):
+        missing = set() if module in FULL_SUITE else raw.get(module, set()) - curated.get(module, set())
+        if module not in curated:
+            gaps.append(f"{module}: no line in the map")
+        elif missing:
+            gaps.append(f"{module} → {', '.join(sorted(missing))}")
+    unknown = set().union(*curated.values()) - tests
+    return gaps + [f"{name}: named in the map, but there is no such test module" for name in sorted(unknown)]
+
+
+def check(modules: set[str]) -> int:
+    curated = curated_mapping((ROOT / "AGENTS.md").read_text(encoding="utf-8"), modules)
+    gaps = map_gaps(curated, test_mapping(modules), modules, {path.stem for path in TESTS.glob("test_*.py")})
+    if gaps:
+        print(f"AGENTS.md, \"{MAP_HEADING[3:]}\", lacks what the tests import or patch. Add to the module's line:")
+        print("\n".join(gaps))
+        return 1
+    print("The test map in AGENTS.md covers what the tests import and patch.")
+    return 0
+
+
+def main(argv: list[str]) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     modules = set(source_modules())
+    if argv == ["--check"]:
+        return check(modules)
+    if argv:
+        print("usage: python scripts/test_map.py [--check]", file=sys.stderr)
+        return 2
     mapping = test_mapping(modules)
     for module in sorted(mapping):
         print(f"{module} → {', '.join(sorted(mapping[module]))}")
@@ -131,4 +186,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

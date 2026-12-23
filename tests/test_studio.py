@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import http.client
 import io
 import json
@@ -9,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -850,7 +852,7 @@ class StudioHttpTests(unittest.TestCase):
         from podcast_automate.studio import serve
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
         self.assertFalse(self.app.lan)
-        with patch("podcast_automate.studio.ThreadingHTTPServer") as server:
+        with patch("podcast_automate.studio.StudioServer") as server:
             server.return_value.server_port = 8765
             made = make_server(self.workspace, 8765, lan=True)
         self.assertEqual(server.call_args[0][0], ("0.0.0.0", 8765))
@@ -944,7 +946,23 @@ class StudioHttpTests(unittest.TestCase):
         self.assertEqual(self.request("/api/bootstrap", headers={"Host":"evil.example"})[0], 403)
         self.assertEqual(self.request("/api/bootstrap", headers={"Origin":"https://evil.example"})[0], 403)
         self.assertEqual(self.request("/api/bootstrap", headers={"Sec-Fetch-Site":"cross-site"})[0], 403)
-        self.assertNotEqual(self.request("/media/example/../../project.yaml")[0], 200)
+
+    def test_media_serves_the_projects_audio_and_nothing_outside_it(self):
+        inside, outside = self.root / "exports/ep_001/audio.mp3", self.root.parent / "private.mp3"
+        sibling = self.root.parent / "other/exports/audio.mp3"
+        for path in (inside, outside, sibling, self.root / "cache/audio/take.mp3"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(path.name.encode())
+        self.assertEqual(self.request("/media/example/exports/ep_001/audio.mp3")[:2], (200, b"audio.mp3"))
+        # The files exist, are MP3s and are asked for below exports/: only the project's folder keeps them back.
+        for path in ("exports/../../private.mp3", "exports/../../other/exports/audio.mp3"):
+            with self.subTest(path):
+                status, body, _ = self.request("/media/example/" + path)
+                self.assertNotEqual(status, 200)
+                self.assertEqual(json.loads(body)["code"], "invalid_path")
+        for path in ("project.yaml", "exports/../project.yaml", "cache/audio/take.mp3", "exports/missing.mp3"):
+            with self.subTest(path):
+                self.assertEqual(json.loads(self.request("/media/example/" + path)[1])["code"], "missing_audio")
 
     def test_progress_read_failure_keeps_last_snapshot_and_does_not_fail_job_api(self):
         run = {"run_id": "run_test", "kind": "script", "status": "running", "stages": {}}
@@ -1197,6 +1215,31 @@ class StudioHttpTests(unittest.TestCase):
         final = json.loads(self.request("/api/projects/example")[1])
         self.assertIsNone(final["config"]["host_names"])
         self.assertEqual(final["config_hash"], detail["config_hash"])
+
+    def test_a_spoken_form_of_a_sentence_a_revision_changed_is_shown_for_checking_and_not_spoken(self):
+        """Review 2026-12-23: a revision keeps the segments' ids, so a form set for the old sentence was read aloud in
+        place of the new one, unseen."""
+        self.publish_episode()
+        script = example_script()
+        route = "/api/projects/example/spoken_override"
+        self.request(route, {"episode": "ep_001", "segment_id": "seg_001", "spoken": "Erste Form."})
+        self.request(route, {"episode": "ep_001", "segment_id": "seg_002", "spoken": "Zweite Form."})
+        old = script.segments[0].text
+        segments = [segment.model_copy(update={"text": "Ein neuer Satz."}) if segment.segment_id == "seg_001" else segment
+                    for segment in script.segments]
+        write_yaml(self.root / "episodes/ep_001/script.yaml", script.model_copy(update={"segments": segments}).model_dump())
+        row = json.loads(self.request("/api/projects/example")[1])["episodes"][0]
+        self.assertEqual(row["spoken_overrides"], {"seg_002": "Zweite Form."})
+        self.assertEqual(row["spoken_stale"], {"seg_001": {"spoken": "Erste Form.", "text": old}})
+        # Set again for the new sentence, it fits; an empty form removes one, also of a segment that is gone.
+        body = json.loads(self.request(route, {"episode": "ep_001", "segment_id": "seg_001", "spoken": "Neue Form."})[1])
+        self.assertEqual((body["spoken_overrides"]["seg_001"], body["spoken_stale"]), ("Neue Form.", {}))
+        write_yaml(self.root / "episodes/ep_001/script.yaml", script.model_copy(update={"segments": segments[1:]}).model_dump())
+        row = json.loads(self.request("/api/projects/example")[1])["episodes"][0]
+        self.assertEqual(list(row["spoken_stale"]), ["seg_001"])
+        status, body, _ = self.request(route, {"episode": "ep_001", "segment_id": "seg_001", "spoken": ""})
+        self.assertEqual((status, json.loads(body)["spoken_stale"]), (200, {}))
+        self.assertEqual(self.request(route, {"episode": "ep_001", "segment_id": "seg_001", "spoken": "x"})[0], 400)
 
     def test_an_override_equal_to_what_the_table_produces_is_not_stored(self):
         self.publish_episode()
@@ -1802,6 +1845,72 @@ class StudioHttpTests(unittest.TestCase):
         with patch("podcast_automate.studio.webbrowser.open") as opened, patch("builtins.print"):
             serve(self.workspace, self.server.server_port)
         opened.assert_called_once_with(f"http://127.0.0.1:{self.server.server_port}")
+
+    def test_a_studio_of_another_folder_on_the_port_is_named_instead_of_opened(self):
+        """Review 2026-12-23: on Windows a second server could bind the port of the first; it said it runs, and its
+        browser window showed and changed the first one's projects."""
+        from podcast_automate.studio import serve
+        port = self.server.server_port
+        with tempfile.TemporaryDirectory() as other, patch("podcast_automate.studio.webbrowser.open") as opened, \
+                self.assertRaises(AppError) as refused:
+            serve(Path(other), port)
+        opened.assert_not_called()
+        self.assertEqual(refused.exception.code, "port_in_use")
+        self.assertIn(str(self.workspace), str(refused.exception))
+
+    def test_a_port_is_bound_once_and_waited_for_while_the_replaced_server_closes(self):
+        from podcast_automate.studio import bound_server
+        port = self.server.server_port
+        with self.assertRaises(OSError):
+            make_server(self.workspace, port)
+        with patch("podcast_automate.studio.PORT_WAIT_SECONDS", 0), self.assertRaises(AppError) as taken:
+            bound_server(self.workspace, port)
+        self.assertEqual(taken.exception.code, "port_in_use")
+        with patch("podcast_automate.studio.time.sleep") as slept, \
+                patch("podcast_automate.studio.make_server", side_effect=[OSError(errno.EADDRINUSE, "in use"), "server"]):
+            self.assertEqual(bound_server(self.workspace, port), "server")
+        slept.assert_called_once()
+
+    def test_quitting_stops_new_starts_and_goes_on_when_a_job_cannot_be_stopped(self):
+        with patch.object(self.app, "stop_all", side_effect=AppError("x", code="worker_stop")):
+            self.assertEqual(self.request("/api/quit", {})[0], 400)
+        self.assertFalse(self.app.stopping, "the Studio stays usable")
+        with patch.object(self.server, "shutdown") as shutdown:
+            self.assertEqual(self.request("/api/quit", {})[0], 200)
+            self.assertTrue(self.app.stopping)
+            for _ in range(100):
+                if shutdown.called:
+                    break
+                time.sleep(0.01)
+            shutdown.assert_called_once()
+
+    def test_the_connection_check_works_before_the_first_project(self):
+        """Review 2026-12-23: the start page of an empty workspace said nothing about what is missing, since the check
+        needed a project."""
+        self.assertTrue(json.loads(self.request("/api/bootstrap")[1])["capabilities"]["workspace_check"])
+        self.app.elevenlabs_key = "sk_test"
+        write_json(self.workspace / "projects/.studio-settings.json", {"audio": AudioChoice(provider="elevenlabs_tts",
+                   voices={"host_a": "S87WJpstXs0Ge2ukRiXJ", "host_b": "VHYWoxffK1pFlM1dtRb0"}).model_dump()})
+        free = []
+
+        def inspect(runtime, **options):
+            def other_request():  # Another thread: the lock is reentrant for its holder.
+                free.append(self.app.mutex.acquire(blocking=False))
+                if free[-1]:
+                    self.app.mutex.release()
+            probe = threading.Thread(target=other_request)
+            probe.start()
+            probe.join()
+            self.assertFalse(options["include_tts"])
+            return {"ready": False, "checks": [{"name": "ffmpeg", "ok": False, "detail": "Not on PATH"}]}
+        with patch("podcast_automate.studio_worker.inspect", side_effect=inspect):
+            status, body, _ = self.request("/api/check", {}, {"Accept-Language": "en"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(free, [True], "the check does not hold the Studio's lock")
+        self.assertEqual([(row["name"], row["ok"]) for row in json.loads(body)["checks"]["checks"]],
+                         [("ffmpeg", False), ("ElevenLabs-Key", True)])
+        self.assertNotIn("sk_test", body.decode("utf-8"))
+        self.assertEqual(self.request("/api/check", {}, {"X-Studio-Token": "stale"})[0], 403)
 
     def test_a_refused_request_is_answered_after_its_body_is_read(self):
         # A stale tab after a Studio restart posts with the old token. Refused before its body was read, the
@@ -2709,7 +2818,9 @@ class InterfaceLanguageTests(unittest.TestCase):
         return status, json.loads(body)
 
     def test_the_page_gets_its_language_and_catalog_from_locale_js(self):
-        # The example project existed before the choice: German, whatever the browser asks for.
+        # The example project is older than the choice (D-152): German, whatever the browser asks for.
+        old = datetime(2026, 9, 20, tzinfo=timezone.utc).timestamp()
+        os.utime(self.root / "project.yaml", (old, old))
         data, headers = self.locale("en-US,en;q=0.9")
         self.assertEqual((data["setting"], data["language"], data["catalog"]["nav.step.brief"]),
                          ("de", "de", "Auftrag"))

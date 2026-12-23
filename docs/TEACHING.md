@@ -2,7 +2,7 @@
 title: Teaching
 doc_type: business-logic
 status: current
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-23
 covers:
   - src/podcast_automate/teaching.py
   - src/podcast_automate/teaching_research.py
@@ -257,7 +257,11 @@ Like all research, it searches with the run's web search: the subscriptions' or 
   continues without another click; the approved series plan is kept.
 - Additions lie with their original sources and checksums under `teaching/<episode_id>/supplement/`; the story
   agent's material, the reviews and the show notes use them, also after a resume. A changed operational field
-  (`storage.OPERATIONAL_FIELDS`) does not invalidate them (`invalid_supplement`).
+  (`storage.OPERATIONAL_FIELDS`) does not invalidate them (`invalid_supplement`). A revision takes over the additions
+  of the run it revises, each bound to the brief that run started with, and does not research a gap again that run
+  settled for the episode ([Revising a script](SCRIPTS.md#revising-a-script); why: D-274).
+- A work you provided keeps your citation in every row of sources the additions and the reviews read (`citation`), so
+  a copy without a web address is not taken for your own notes.
 - Up to three rounds per episode, for different gaps (`teaching_research.MAX_SUPPLEMENTS`); results are reused after
   an interruption. A fourth stops with `teaching_research_required`.
 - **No source retrievable.** When none of the found sources can be fetched, the addition reads the stored sections

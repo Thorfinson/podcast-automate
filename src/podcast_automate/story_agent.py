@@ -9,9 +9,9 @@ lab's judge where the pipeline's writer scored about 5.5.
 A session works in ``runs/<run_id>/story/<episode_id>/``: ``material.json`` and ``TASK.md`` in, ``plan.md``,
 ``draft.json`` and optionally ``outline.json`` and ``sources_used.json`` out. Its only commands are the four of this
 module (``python -m podcast_automate.story_agent <command>``), reached through small scripts beside the folder
-(``story/<episode_id>.commands/``, outside what the session may write): ``check`` (the run's script checks on the
-draft), ``critique`` (the editor's rubric, a model call of the run), ``search`` and ``read`` (the project's research
-corpus). Code checks the draft again when the session ends, with the run's own context.
+(``story/<episode_id>.commands/``): ``check`` (the run's script checks on the draft), ``critique`` (the editor's
+rubric, a model call of the run), ``search`` and ``read`` (the project's research corpus). Its file tools reach its own
+folder only (session_command). Code checks the draft again when the session ends, with the run's own context.
 """
 from __future__ import annotations
 
@@ -42,7 +42,11 @@ AGENT_EFFORT = "xhigh"
 CRITIQUES = 4
 # A revision changes what its feedback asks; the editor reads it at most this often.
 REVISION_CRITIQUES = 2
-# A session on an Anthropic key (claude_api) stops at this cost: ep_007's session cost 12.39 USD in subscription terms.
+# So many critiques in a row that rate no draft above the best one before them end the loop (critique_standing).
+CRITIQUE_PATIENCE = 2
+# A session on an Anthropic key (claude_api) stops at this cost, or at what the run's money limit has left
+# (research.session_money): the 70 sessions on disk on 2026-12-23 cost 10 to 37 USD, 23.5 on average
+# (cost_estimate.SESSION_USD).
 SESSION_BUDGET_USD = 40.0
 # The plan's own length. The writing prompt's 1.3 for Sonnet (script_checks.WRITER_TARGET_FACTORS) makes up for a
 # writer that stops at 71 % of its target; the agent counts its words with check.py and reaches the target, so 1.3
@@ -55,10 +59,13 @@ TARGET_SHARE = 0.95
 # v5: the task is written for the brief's audience, no longer for "curious adults" (2026-11-08).
 # v6: the commands lie beside the session's folder, outside what it may write, and the run checks the draft with its
 # own context, never with a file the session could change (commands_folder, 2026-11-14 review).
-SESSION_VERSION = "story_agent.v6-commands"
-# The session version before v6: a draft its session left and the run accepted stands on resume (write_episode), with
-# the task as it then read (task_text without commands) and the length budget as it then was (legacy_length).
-LEGACY_SESSION_VERSION = "story_agent.v5-audience"
+# v7: the material names the clauses of a finding its passages do not cover (material's not_covered_by_source), and the
+# critiques stop after two rounds in a row that did not improve (critique_standing); the file tools reach the session's
+# own folder only (allowed_tools), and Grep works in it (SEARCHABLE).
+SESSION_VERSION = "story_agent.v7-scoped"
+# The versions before: a draft their session left and the run accepted stands on resume, and a session of theirs that
+# was cut goes on from its files, as long as its material still says the same (same_task).
+LEGACY_SESSION_VERSIONS = ("story_agent.v6-commands", "story_agent.v5-audience")
 ORIENTATION_VERSION = "orientation_sheet.v1"
 ORIENTATION_CHECK_VERSION = "orientation_check.v1"
 # v2: the editor hears the script as the brief's audience, with the hosts by name and part (critique_input).
@@ -66,6 +73,11 @@ ORIENTATION_CHECK_VERSION = "orientation_check.v1"
 # cut below the floor or for a scene the material lacks (2026-11-14 review: the critique asked for cuts the length
 # floor then refilled, and four times for an invented Laplace scene).
 CRITIQUE_VERSION = "story_critique.v3-length-material"
+# Every critique after the first also reads the earlier ones and which segments changed since (critique_input,
+# prompts/story_critique_followup.txt); the first critique's prompt is unchanged. 2026-12-23 review: each round read the
+# script as if for the first time, so rounds contradicted each other, and 23 of 67 sessions ended on a draft rated
+# lower than an earlier one of theirs.
+FOLLOWUP_CRITIQUE_VERSION = "story_critique.v3-length-material+earlier.v1"
 # How long a critique request waits for its answer, and how often the run and the session look: the pause between two
 # looks starts at FIRST_POLL_SECONDS and doubles up to POLL_SECONDS, so a quick step (a check, the test suite's fake
 # agent) is seen at once while a long session is still looked at every two seconds (2026-11-10: a fixed two seconds
@@ -90,16 +102,77 @@ COMMANDS = ("check", "critique", "search", "read")
 # web fetch, MCP servers, any other shell command) is offered. The scripts lie beside that folder (commands_folder),
 # so the session names them by a path from its folder (allowed_tools).
 TOOLS = "Read,Write,Edit,Glob,Grep,Bash"
+# The first Claude Code known to have ``--restricted`` (2.1.293; 2.1.295 and 2.1.330 have it too): it confines the file
+# tools to the working directory and ignores every settings file but the managed ones (restricted_mode).
+RESTRICTED_CLI = (2, 1, 293)
+# The session folder's ``.ignore``: Grep and Glob honour ignore files, and the ``.gitignore`` of a project folder
+# (storage.init_project) hides everything in it, so Grep found nothing in earlier/ (2026-12-23 review; checked with
+# Claude Code's own Grep). Earlier attempts stay hidden.
+SEARCHABLE = "!*\nattempts/\n"
 
 
-def allowed_tools(prefix: str = "") -> str:
-    """The tools the session may use without asking: the file tools and Bash for exactly the four command scripts,
-    named as ``python <prefix><command>.py`` (command_prefix)."""
-    return ",".join(["Read", "Write", "Edit", "Glob", "Grep", *(f"Bash(python {prefix}{name}.py:*)" for name in COMMANDS)])
+def interpreter() -> str:
+    """The name the session calls Python by, which session_environment puts on its PATH: ``python`` where this
+    package's own interpreter has that name beside it, else the interpreter's own name (``python3``)."""
+    own = Path(sys.executable)
+    if any((own.parent / name).is_file() for name in ("python", "python.exe")):
+        return "python"
+    return own.name.removesuffix(".exe")
 
 
-# The rule of the sessions before v6, whose scripts lay in their own folder.
-ALLOWED_TOOLS = allowed_tools()
+def session_environment(environment: dict[str, str]) -> dict[str, str]:
+    """``environment`` with the folder of this package's interpreter first on its PATH. 2026-12-23 review: the session
+    calls ``python``, which macOS and most Linux systems do not have, so all four commands failed there."""
+    name = next((key for key in environment if key.upper() == "PATH"), "PATH")
+    return {**environment, name: os.pathsep.join(filter(None, [str(Path(sys.executable).parent), environment.get(name)]))}
+
+
+def allowed_tools(prefix: str = "", python: str | None = None) -> str:
+    """The tools the session may use without asking: the file tools in its own folder, and Bash for exactly the four
+    command scripts, named as ``python <prefix><command>.py`` (command_prefix, interpreter).
+
+    ``Read(path)`` also decides for Glob and Grep, and ``Edit(path)`` for every tool that writes a file: the CLI matches
+    no path rule named after another file tool. 2026-12-23 review: the bare names allowed every path, so a session could
+    read the whole disk and write anywhere the user can, its own command scripts included."""
+    python = python or interpreter()
+    return ",".join(["Read(./**)", "Edit(./**)", *(f"Bash({python} {prefix}{name}.py:*)" for name in COMMANDS)])
+
+
+def rule_path(path: Path) -> str:
+    """``path`` as an absolute path in a permission rule, ``//c/Users/...`` or ``//home/...``, with the characters that
+    a pattern (``[ ] * ?``) or a rule (``( )``, the backslash) reads as its own escaped."""
+    text = path.as_posix()
+    if path.drive.endswith(":"):
+        text = f"/{path.drive[0].lower()}{text[len(path.drive):]}"
+    for special in "[]*?":
+        text = text.replace(special, "\\" + special)
+    for special in "\\()":
+        text = text.replace(special, "\\" + special)
+    return "/" + text
+
+
+def session_settings(folder: Path) -> str:
+    """The session's ``--settings``: no file tool may write into the folder of its commands (commands_folder). A denial
+    outranks every permission, whatever path or link the file is named by; the allowed tools reach the session's own
+    folder only, so this is the second lock."""
+    commands = commands_folder(folder)
+    paths = dict.fromkeys((commands.absolute(), commands.resolve()))
+    return json.dumps({"permissions": {"deny": [f"Edit({rule_path(path)}/**)" for path in paths]}})
+
+
+def restricted_mode(command: list[str]) -> bool:
+    """Whether this Claude Code has ``--restricted`` (RESTRICTED_CLI). Without it, or when its version cannot be read,
+    the session runs with the rules of allowed_tools and session_settings alone."""
+    from .claude_code import claude_environment, parse_version
+    from .process import run_process
+    try:
+        result = run_process([*command, "--version"], timeout=20, env=claude_environment())
+    except (AppError, OSError, subprocess.SubprocessError):
+        return False
+    version = parse_version(result.stdout) if result.returncode == 0 else None
+    return version is not None and version >= RESTRICTED_CLI
+
+
 LENGTH_SLACK = 1.1
 # A turn's planned pause when the draft sets none (models.Segment), and the words of one turn the length budget
 # reserves such a pause for before a draft exists (agent_length). TASK.md asks for turns rarely over 80 words; 40
@@ -109,6 +182,8 @@ DEFAULT_PAUSE_MS = Segment.model_fields["pause_after_ms"].default
 ESTIMATED_TURN_WORDS = 40
 SEARCH_HITS = 8
 WORD = re.compile(r"\w+")
+# How far back from its end a turn is compared with the next turn's opening (echo_errors).
+ECHO_WORDS = 12
 SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 
@@ -156,16 +231,17 @@ class StoryCritique(Contract):
 
 
 def task_text(language: str, minutes: float, critiques: int = CRITIQUES, *, cast: str = "",
-              revision: bool = False, commands: str = "") -> str:
+              revision: bool = False, commands: str = "", python: str | None = None) -> str:
     """TASK.md: the agent's instructions (data/story_agent_task.md, a document rather than one prompt paragraph). A
     project with a third host appends its cast (cast.cast_note, D-179); a revision appends its own steps
     (data/story_agent_revision.md). ``commands`` is the path from the session's folder to its command scripts
-    (command_prefix); empty, the text is the one the sessions before v6 read, with the scripts in their own folder."""
+    (command_prefix), ``python`` the name it calls them with (interpreter)."""
     data = files("podcast_automate").joinpath("data")
     raw = data.joinpath("story_agent_task.md").read_text(encoding="utf-8")
     if revision:
         raw += data.joinpath("story_agent_revision.md").read_text(encoding="utf-8")
-    text = raw.format(language=language, minutes=f"{minutes:g}", critiques=critiques, commands=commands)
+    text = raw.format(language=language, minutes=f"{minutes:g}", critiques=critiques, commands=commands,
+                      python=python or interpreter())
     return text + ("\n## Three hosts\n\n" + cast.strip() + "\n" if cast else "")
 
 
@@ -198,16 +274,21 @@ def planned_entry(entry: EpisodePlan, folder: Path) -> tuple[EpisodePlan, list[s
 
 def echo_errors(script: EpisodeScript, longest: int = 4) -> list[str]:
     """Turns that open with a short sentence made only of the other host's last words ("Alle." "Mit Hilfe des
-    Cuchaviz."): the judges' most frequent complaint about the second host in the lab."""
+    Cuchaviz."): the judges' most frequent complaint about the second host in the lab. The last words are the ECHO_WORDS
+    before the turn ended; a question is an echo only where it repeats the very end word for word ("Alle?"). Until
+    2026-12-23 the whole turn counted, so "Und dann?" or "Warum?" was refused after any long turn holding those words."""
     errors = []
     for before, segment in zip(script.segments, script.segments[1:]):
         if segment.speaker_id == before.speaker_id:
             continue
-        earlier = {word.lower() for word in WORD.findall(before.text)}
+        ending = [word.lower() for word in WORD.findall(before.text)][-ECHO_WORDS:]
         opening = []
         for sentence in SENTENCE_END.split(segment.text.strip()):
             words = [word.lower() for word in WORD.findall(sentence)]
-            if not words or len(words) > longest or not all(word in earlier for word in words):
+            if not words or len(words) > longest:
+                break
+            asks = sentence.rstrip("\"'»“”)").endswith("?")
+            if not (ending[-len(words):] == words if asks else all(word in ending for word in words)):
                 break
             opening.append(sentence)
         if opening:
@@ -288,12 +369,12 @@ def draft_errors(folder: Path, draft: EpisodeScript, corpus=None, context: dict 
     entry, errors = planned_entry(EpisodePlan.model_validate(context["entry"]), folder)
     rate = context.get("rate", SPOKEN_WORDS_PER_MINUTE)
     errors += validate_script(draft, entry, roles=tuple(context["roles"]), rate=rate)
-    if context.get("assembled"):
-        errors += quotation_errors(draft, context["sources"])
     errors += echo_errors(draft)
     documents, unknown = used_documents(folder, Path(context["root"]), corpus)
     errors += unknown
-    errors += quotation_errors(draft, documents)
+    # One count per source over the given passages and the corpus sections it used: counted apart, one source gave up to
+    # twice the limit (2026-12-23 review). A composed dossier's passages stay out, as they always did.
+    errors += quotation_errors(draft, [*(context["sources"] if context.get("assembled") else []), *documents])
     # A segment cites only a section it had: one of material.json's or one it recorded in sources_used.json (D-182).
     had = allowed_references(folder, context) | {
         section["reference"] for document in documents for section in document["sections"]}
@@ -449,6 +530,13 @@ def session_context(material: dict, context: dict, critiques: int) -> dict:
             "critiques": critiques}
 
 
+def rated_drafts(folder: Path) -> list[dict]:
+    """The critiques the run has given on this episode's task, oldest first, each with its scores, its points and the
+    draft it read (serve_critiques). They lie beside the session's folder, so a repeated session goes on with them."""
+    saved = read_optional_json(commands_folder(folder) / "critiques.json", [])
+    return saved if isinstance(saved, list) else []
+
+
 def command_hashes(folder: Path) -> dict[str, str | None]:
     """The checksums of the command scripts and the context beside ``folder``, which no session may change."""
     commands = commands_folder(folder)
@@ -465,6 +553,7 @@ def prepare(folder: Path, *, material: dict, context: dict, task: str, critiques
     full = session_context(material, context, critiques)
     write_json(folder / "material.json", material)
     (folder / "TASK.md").write_text(task, encoding="utf-8")
+    (folder / ".ignore").write_text(SEARCHABLE, encoding="utf-8")
     for relative, text in (files or {}).items():
         (folder / relative).parent.mkdir(parents=True, exist_ok=True)
         (folder / relative).write_text(text, encoding="utf-8")
@@ -483,7 +572,7 @@ def session_timeout(minutes: float) -> float:
 
 SESSION_PROMPT = "Read TASK.md in this folder and do the task it describes, start to finish."
 # What a session leaves that a repeated one on the same material and task starts from (write_episode).
-CONTINUED_FILES = ("plan.md", "draft.json", "outline.json", "sources_used.json")
+CONTINUED_FILES = ("plan.md", "draft.json", "outline.json", "sources_used.json", "best_draft.json")
 # Said to a session that repeats one which stopped before its draft was accepted, with what that one left (write_episode).
 CONTINUED_PROMPT = (" An earlier session on this same task stopped before it finished; the plan.md, draft.json and "
                     "other files it wrote are in this folder. Read them, find where it stood, and continue from there "
@@ -491,15 +580,18 @@ CONTINUED_PROMPT = (" An earlier session on this same task stopped before it fin
 
 
 def session_command(cli: list[str], model: str = AGENT_MODEL, effort: str = AGENT_EFFORT,
-                    budget_usd: float | None = None, *, commands: str = "", continued: bool = False) -> list[str]:
-    """The session's command line; ``budget_usd`` caps a session billed to an Anthropic key (SESSION_BUDGET_USD).
-    ``commands`` is the path from the folder to its command scripts (command_prefix), ``continued`` a session that
-    picks up an earlier one's files."""
+                    budget_usd: float | None = None, *, folder: Path, continued: bool = False,
+                    restricted: bool = False) -> list[str]:
+    """The command line of the session in ``folder``; ``budget_usd`` caps a session billed to an Anthropic key,
+    ``continued`` is a session that picks up an earlier one's files. ``restricted`` (restricted_mode) adds the CLI's own
+    confinement of the file tools to the folder, after links are resolved, to the rules of allowed_tools and
+    session_settings."""
     return [*cli, "-p", SESSION_PROMPT + (CONTINUED_PROMPT if continued else ""),
             "--model", model, "--effort", effort, "--permission-mode", "dontAsk",
-            "--tools", TOOLS, "--allowedTools", allowed_tools(commands), "--no-session-persistence",
-            "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--output-format", "json",
-            *(["--max-budget-usd", f"{budget_usd:g}"] if budget_usd else [])]
+            "--tools", TOOLS, "--allowedTools", allowed_tools(command_prefix(folder)),
+            "--settings", session_settings(folder), *(["--restricted"] if restricted else []),
+            "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
+            "--output-format", "json", *(["--max-budget-usd", f"{budget_usd:g}"] if budget_usd else [])]
 
 
 # --- the run's side: orientation, material, the session and its critiques --------------------------------------------
@@ -630,10 +722,15 @@ def material(pipeline, plan, entry) -> tuple[dict, dict]:
     from .script_models import episode_findings
     config, dossier = pipeline.config, pipeline.dossier
     wanted = set(episode_findings(entry))
+    # The clauses of a statement the research's own review found its passages do not say
+    # (research_quality.partly_supported): 552 of 1,179 findings of four finished runs, and the agent never knew one
+    # (2026-12-23 review).
+    uncovered = getattr(pipeline, "uncovered", None) or {}
     findings = [{"id": f.id, "core": f.id in entry.finding_ids, "statement": f.statement,
                  **({"illustration": f.illustration} if f.illustration else {}),
                  **({"limits": f.claim_contract.qualifications}
-                    if f.claim_contract and f.claim_contract.qualifications else {})}
+                    if f.claim_contract and f.claim_contract.qualifications else {}),
+                 **({"not_covered_by_source": uncovered[f.id]} if uncovered.get(f.id) else {})}
                 for f in dossier.findings if f.id in wanted]
     sources = episode_sources(entry, dossier, pipeline.context, pipeline.sources)
     story = pipeline.story_for(entry)
@@ -672,7 +769,9 @@ def material(pipeline, plan, entry) -> tuple[dict, dict]:
         material_data["earlier_episodes"] = [row for row, _ in earlier]
     revision = getattr(pipeline, "revision", None)
     if revision and (revision.get("original_script") or {}).get("episode_id") == entry.episode_id:
-        material_data["revision"] = {"feedback": revision["feedback"], "published": "published.json"}
+        material_data["revision"] = {"feedback": revision["feedback"], "published": "published.json",
+                                     **({"published_hosts": revision["published_hosts"]}
+                                        if revision.get("published_hosts") else {})}
     context = {"entry": entry.model_dump(), "roles": list(host_roles_of(config)),
                "assembled": bool(dossier.assembled), "sources": sources if dossier.assembled else [],
                "length": length, "rate": rate, "root": str(pipeline.root)}
@@ -683,13 +782,22 @@ def script_text(script: EpisodeScript) -> str:
     return "\n".join(f"[{s.segment_id}] {s.speaker_id}: {s.text}" for s in script.segments)
 
 
-def critique_input(config, draft: EpisodeScript, length: dict | None = None, story: list | None = None) -> dict:
+def changed_since(before: EpisodeScript, draft: EpisodeScript) -> dict:
+    """The turns of ``draft`` that are new or read otherwise than in ``before``, and the turns that are gone."""
+    told, now = ({s.segment_id: (s.speaker_id, s.text) for s in script.segments} for script in (before, draft))
+    return {"changed_segments": [key for key, turn in now.items() if told.get(key) != turn],
+            "removed_segments": [key for key in told if key not in now]}
+
+
+def critique_input(config, draft: EpisodeScript, length: dict | None = None, story: list | None = None,
+                   rated: list[dict] | None = None) -> dict:
     """What the editor reads beside its rubric: the brief's audience, whom it hears the script as, the hosts by name
     and part, the script's words against its length window (``length``, draft_length) and what the story material
     holds (``story``), and the script. Until 2026-11-08 it read every script as "a curious adult listener" with two
     hosts, and rated Geld verstehen S1 ep_003, a chain of studies for 14- to 16-year-olds, 8/8/7. Until 2026-11-14 it
     knew neither the window nor the material: it asked for cuts the floor then refilled, and for scenes the material
-    lacked (Geld S2 ep_010: an invented Laplace scene, four times)."""
+    lacked (Geld S2 ep_010: an invented Laplace scene, four times). From the second critique on it also reads its own
+    earlier ones (``rated``, rated_drafts) and which turns changed since the last (changed_since)."""
     from .cast import host_roles
     from .models import host_labels
     labels = host_labels(config)
@@ -699,7 +807,56 @@ def critique_input(config, draft: EpisodeScript, length: dict | None = None, sto
             **({"length": {key: length[key] for key in ("words", "minimum_words", "target_words")}} if length else {}),
             **({"story_material": [{"kind": item.get("kind"), "text": item.get("text")} for item in story]}
                if story is not None else {}),
+            **({"earlier_critiques": [{"scores": row["scores"], "points": row["points"]} for row in rated],
+                **changed_since(EpisodeScript.model_validate(rated[-1]["draft"]), draft)} if rated else {}),
             "script": script_text(draft)}
+
+
+def rating(row: dict) -> int:
+    """One critique's three scores added up: what rounds are compared by."""
+    return sum(row["scores"].values())
+
+
+def best_rated(rated: list[dict]) -> dict:
+    """The critique that rated its draft highest; of equal ones the latest, whose draft holds the later fixes."""
+    return max(rated, key=lambda row: (rating(row), row["round"]))
+
+
+def missed_rounds(rated: list[dict]) -> int:
+    """How many of the latest critiques in a row rated no draft above the best one before them."""
+    best, missed = None, 0
+    for row in rated:
+        best, missed = (rating(row), 0) if best is None or rating(row) > best else (best, missed + 1)
+    return missed
+
+
+def critique_standing(rated: list[dict], allowed: int) -> str | None:
+    """What the agent is told after a critique that did not rate the draft above every one before it, or None after the
+    first and after an improvement: where the best-rated draft is, and whether critique.py answers again. It answers no
+    more after CRITIQUE_PATIENCE such rounds in a row, or with ``allowed`` used up.
+
+    2026-12-23 review, the three scores added up over the 67 sessions with several critiques: 23 ended below their own
+    best draft, 21.25 on average. The best draft of all four rounds would have had 21.75, that of a loop ended by two
+    such rounds in a row 21.66 (3.55 rounds), and by the first one 21.33 (2.5 rounds): in 17 of the 64 sessions it
+    would have ended, a later round was better, by 1.6 points."""
+    missed = missed_rounds(rated)
+    if not missed:
+        return None
+    best = best_rated(rated)
+    ended = missed >= CRITIQUE_PATIENCE or len(rated) >= allowed
+    again = (f"critique.py answers again, but no more after {CRITIQUE_PATIENCE} critiques in a row that rate no draft "
+             "above the best one before them.")
+    if best is rated[-1]:
+        return "This critique rates the draft no higher than the best one before it. " + (
+            "critique.py answers no more: finish with this draft, correct facts only, and draft.json must pass check.py."
+            if ended else "Go on from this draft, only where a point names something that costs the listener. " + again)
+    scores = "/".join(str(value) for value in best["scores"].values())
+    return (f"This critique rates the draft below an earlier one. best_draft.json holds the best-rated draft (critique "
+            f"{best['round']}, {scores}). ") + (
+        "critique.py answers no more: go back to that draft. Copy it to draft.json, carry over only corrections of "
+        "facts you made since, run check.py until it passes, and finish." if ended else
+        "Compare the two and go on from the one that tells the episode better: to go back, copy best_draft.json to "
+        "draft.json and carry over the corrections of facts you made since. " + again)
 
 
 def counted_critiques(requests: Path) -> int:
@@ -710,10 +867,13 @@ def counted_critiques(requests: Path) -> int:
                if {"scores", "refused"} & set(read_optional_json(path, {}) or {}))
 
 
-def serve_critiques(pipeline, folder: Path, context: dict | None = None, story: list | None = None) -> int:
+def serve_critiques(pipeline, folder: Path, context: dict | None = None, story: list | None = None,
+                    rated: list[dict] | None = None) -> int:
     """Answer the critique requests the session left (requests/critique_N.json) with a call of the run, so the
     budget, the receipts and the provider choice apply as to every other call. ``context`` is the run's own
     (session_context): the critiques allowed, the length budget and the rate; ``story`` the episode's story material.
+    ``rated`` are the critiques given so far (rated_drafts): each new one is added, kept beside the folder and compared
+    with the ones before; after two rounds in a row that did not improve no more are answered (critique_standing).
     Returns how many it answered."""
     from .prompts import instructions
     requests = folder / "requests"
@@ -721,20 +881,34 @@ def serve_critiques(pipeline, folder: Path, context: dict | None = None, story: 
         return 0
     served = 0
     context = context if context is not None else load_context(folder)
+    rated = rated if rated is not None else rated_drafts(folder)
     allowed = context["critiques"]
     for request in sorted(requests.glob("critique_*.json")):
         if request.name.endswith(".answer.json") or request.with_suffix(".answer.json").exists():
             continue
         try:
-            if counted_critiques(requests) >= allowed:
+            if max(counted_critiques(requests), len(rated)) >= allowed:
                 answer = {"refused": f"critique.py runs at most {allowed} times."}
+            elif missed_rounds(rated) >= CRITIQUE_PATIENCE:
+                answer = {"refused": critique_standing(rated, allowed)}
             else:
                 draft = EpisodeScript.model_validate_json(json.loads(request.read_text(encoding="utf-8"))["draft"])
                 length = draft_length(context["length"], draft, context.get("rate", SPOKEN_WORDS_PER_MINUTE)) \
                     if "length" in context else None
-                prompt = instructions("story_critique") + "\n" + json.dumps(
-                    critique_input(getattr(pipeline, "config", None), draft, length, story), ensure_ascii=False)
-                answer = pipeline.invoke(prompt, StoryCritique, CRITIQUE_VERSION).model_dump()
+                rubric = instructions("story_critique") + "\n" + (
+                    instructions("story_critique_followup") + "\n" if rated else "")
+                critique = pipeline.invoke(rubric + json.dumps(
+                    critique_input(getattr(pipeline, "config", None), draft, length, story, rated), ensure_ascii=False),
+                    StoryCritique, FOLLOWUP_CRITIQUE_VERSION if rated else CRITIQUE_VERSION)
+                answer = critique.model_dump()
+                rated.append({"round": len(rated) + 1,
+                              "scores": {key: value["score"] for key, value in answer["scores"].items()},
+                              "points": answer["keeps_from_10"], "draft": draft.model_dump()})
+                write_json(commands_folder(folder) / "critiques.json", rated)
+                standing = critique_standing(rated, allowed)
+                if standing:
+                    write_json(folder / "best_draft.json", best_rated(rated)["draft"])
+                    answer["standing"] = standing
         except (AppError, ValidationError, ValueError, KeyError) as exc:
             answer = {"error": str(exc), "code": getattr(exc, "code", "invalid_request")}
         write_json(request.with_suffix(".answer.json"), answer)
@@ -766,7 +940,7 @@ def request_critique(folder: Path, name: str) -> dict:
 def session_access(pipeline, command) -> tuple[bool, dict]:
     """Whether the session bills an Anthropic key, and its environment. A run whose text provider is ``claude_api``
     runs it on the run's key (D-184), every other run on the claude.ai login (D-181)."""
-    from .claude_code import FIRST_PARTY, claude_api_environment, claude_environment, login_status
+    from .claude_code import FIRST_PARTY, claude_api_environment, claude_environment, login_status, subscription_login
     if (getattr(pipeline, "text_generation", None) or {}).get("provider") == "claude_api":
         key = (getattr(pipeline.adapter, "anthropic_key", None) or os.environ.get("ANTHROPIC_API_KEY") or "").strip()
         if not key:
@@ -774,18 +948,29 @@ def session_access(pipeline, command) -> tuple[bool, dict]:
                            "eingeben.", code="anthropic_key_required", status="blocked")
         return True, claude_api_environment(AGENT_MODEL, key)
     status = login_status(command)
-    # Only Anthropic's own claude.ai login: a login routed to Bedrock, Vertex or Foundry is another provider's account
+    # Only Anthropic's own subscription login: one routed to Bedrock, Vertex or Foundry is another provider's account
     # (2026-11-14 review).
-    if not status["logged_in"] or status["auth_method"] != "claude.ai" or \
+    if not status["logged_in"] or not subscription_login(status["auth_method"]) or \
             status.get("api_provider") not in FIRST_PARTY:
         raise AppError("Der Erzähl-Agent braucht die Claude-Abo-Anmeldung (claude.ai: claude auth login) oder Claude "
                        "über den API-Key als Textanbieter.", code="authentication_required", status="blocked")
     return False, claude_environment(AGENT_MODEL)
 
 
-def session_failure(answer: dict, returncode: int | None, stderr: str, billed: bool) -> AppError | None:
+def require_writer(pipeline) -> None:
+    """Stop now if the story agent could not start: Claude Code is missing, or its login or the run's Anthropic key
+    (claude_command, session_access). Asked before a stage's first paid call (ScriptRun.check_writer). 2026-12-23
+    review: a run whose other calls go to Codex or OpenRouter paid for its plan, its story material and its orientation
+    before the first session said that Claude is not there."""
+    from .claude_code import claude_command
+    session_access(pipeline, claude_command())
+
+
+def session_failure(answer: dict, returncode: int | None, stderr: str, billed: bool,
+                    cap_usd: float | None = None) -> AppError | None:
     """The error a session ended with, read from the CLI's result envelope as every Claude call's failure is
     (claude_code.classify_claude_failure, by the session's login or key), or None for a session that finished.
+    ``cap_usd`` is the money a billed session was given; below SESSION_BUDGET_USD the run's money limit set it.
     2026-11-14 review: the run read only draft.json, so a quota, an expired login or the money cap stopped a session
     as story_agent_failed, without the quota wait and its automatic resume, or accepted the half-done draft it left."""
     subtype = str(answer.get("subtype") or "")
@@ -793,45 +978,59 @@ def session_failure(answer: dict, returncode: int | None, stderr: str, billed: b
         return None
     from .claude_code import classify_claude_failure
     message = answer.get("result") or answer.get("raw") or stderr
-    return classify_claude_failure(message, subtype=answer.get("subtype"), auth="api_key" if billed else "subscription")
+    return classify_claude_failure(message, subtype=answer.get("subtype"), auth="api_key" if billed else "subscription",
+                                   **({"cap_usd": cap_usd, "money_limited": cap_usd < SESSION_BUDGET_USD}
+                                      if cap_usd is not None else {}))
 
 
 def run_agent(pipeline, folder: Path, timeout: float = SESSION_TIMEOUT, context: dict | None = None,
-              story: list | None = None, continued: bool = False) -> dict:
+              story: list | None = None, continued: bool = False, rated: list[dict] | None = None) -> dict:
     """One session in ``folder``, counted as one call of the run (calls/call_NNN with its usage and the cost the
-    CLI reports), while the run answers its critique requests with ``context`` (session_context) and ``story`` (the
-    story material). A session on an Anthropic key is billed: reserved under the run's money limit, capped at
-    SESSION_BUDGET_USD and settled with the cost the CLI reports (billing.json, as provider_pool bills every claude_api
-    call). A session that ends on an error raises it (session_failure); ``continued`` tells the session it picks up an
-    earlier one's files."""
+    CLI reports), while the run answers its critique requests with ``context`` (session_context), ``story`` (the
+    story material) and ``rated``, the critiques given so far, which grows with each (serve_critiques). A session on an
+    Anthropic key is billed: reserved under the run's money limit, capped at SESSION_BUDGET_USD or at what that limit
+    has left (research.session_money, which stops before a session that could not finish) and settled with the cost the
+    CLI reports (billing.json, as provider_pool bills every claude_api call). A session that ends on an error raises it
+    (session_failure); ``continued`` tells the session it picks up an earlier one's files."""
     from .claude_code import claude_command
+    from .cost_estimate import SESSION_FLOOR_USD
     from .models import now
     from .process import stop_quietly
     from .provider_pool import bill
-    from .research import refund_call, reserve_call, settle_call
+    from .research import refund_call, reserve_call, session_money, settle_call
     command = claude_command()
     billed, environment = session_access(pipeline, command)
-    number = reserve_call(pipeline.work, pipeline.limits(), search=False, billed=billed)
+    restricted = restricted_mode(command)
+    rated = rated if rated is not None else rated_drafts(folder)
+    limits = pipeline.limits()
+    number = reserve_call(pipeline.work, limits, search=False, billed=billed)
+    cap = None
+    if billed:
+        try:
+            cap = session_money(pipeline.work, limits, number=number, cap=SESSION_BUDGET_USD, floor=SESSION_FLOOR_USD)
+        except BaseException:
+            refund_call(pipeline.work, number, search=False)
+            raise
     call = pipeline.work / "calls" / f"call_{number:03d}"
     call.mkdir(parents=True, exist_ok=True)
     write_json(call / "output_schema.json", {"title": "StorySession", "story_folder": folder.name})
     row = {"attempt": 1, "provider": "claude_api", "model": AGENT_MODEL, "prompt_version": SESSION_VERSION,
-           "started_at": now()}
+           "session": True, "cap_usd": cap, "started_at": now()}
     started = settled = False
     try:
         with open(folder / "session_stdout.json", "w", encoding="utf-8") as stdout, \
                 open(folder / "session_stderr.txt", "w", encoding="utf-8") as stderr:
             if billed:
                 bill(call, {**row, "state": "started", "usd": None})
-            process = subprocess.Popen(session_command(command, budget_usd=SESSION_BUDGET_USD if billed else None,
-                                                       commands=command_prefix(folder), continued=continued),
-                                       cwd=folder, env=environment, stdout=stdout, stderr=stderr, text=True,
-                                       encoding="utf-8")
+            process = subprocess.Popen(session_command(command, budget_usd=cap, folder=folder, continued=continued,
+                                                       restricted=restricted),
+                                       cwd=folder, env=session_environment(environment), stdout=stdout, stderr=stderr,
+                                       text=True, encoding="utf-8")
             started = True
             deadline = time.monotonic() + timeout
             pauses = poll_pauses()
             while process.poll() is None:
-                if serve_critiques(pipeline, folder, context, story):
+                if serve_critiques(pipeline, folder, context, story, rated):
                     # After an answer the agent goes on at once, so the run looks quickly again.
                     pauses = poll_pauses()
                 if time.monotonic() > deadline:
@@ -840,7 +1039,7 @@ def run_agent(pipeline, folder: Path, timeout: float = SESSION_TIMEOUT, context:
                     raise AppError("Der Erzähl-Agent hat sein Zeitlimit überschritten.", code="story_agent_timeout",
                                    status="blocked")
                 time.sleep(next(pauses))
-            serve_critiques(pipeline, folder, context, story)
+            serve_critiques(pipeline, folder, context, story, rated)
         raw = (folder / "session_stdout.json").read_text(encoding="utf-8")
         try:
             answer = json.loads(raw or "{}")
@@ -857,6 +1056,7 @@ def run_agent(pipeline, folder: Path, timeout: float = SESSION_TIMEOUT, context:
             settled = True
         usage = answer.get("usage", {})
         write_json(call / "metadata.json", {"provider": "claude_api" if billed else "claude_code", "model": AGENT_MODEL,
+                                            "requested_model": AGENT_MODEL, "session": True,
                                             "reasoning_effort": AGENT_EFFORT, "prompt_version": SESSION_VERSION,
                                             "usage": usage, "reported_cost_usd": answer.get("total_cost_usd"),
                                             "num_turns": answer.get("num_turns"),
@@ -865,7 +1065,7 @@ def run_agent(pipeline, folder: Path, timeout: float = SESSION_TIMEOUT, context:
         write_json(call / "response.json", {"result": answer.get("result"), "is_error": answer.get("is_error")})
         failure = session_failure(answer, process.returncode,
                                   (folder / "session_stderr.txt").read_text(encoding="utf-8", errors="replace")[-4000:],
-                                  billed)
+                                  billed, cap)
         if failure is not None:
             raise failure
         return answer
@@ -883,6 +1083,65 @@ def run_agent(pipeline, folder: Path, timeout: float = SESSION_TIMEOUT, context:
         raise
     finally:
         settle_call(pipeline.work, number)
+
+
+def same_task(folder: Path, signature: str | None, input_hash: str, material_data: dict) -> bool:
+    """Whether ``signature`` is what a version before this one signed the task in ``folder`` with, and that task is
+    today's: the folder's own material.json and TASK.md prove what was signed, and the material still says the same
+    apart from what later versions added to it. The material names everything the task text varies by (language, length,
+    cast, revision), so a reworded TASK.md strands no draft. Of a source it holds only the cited sections' reference and
+    text, so a title, date or citation the research names otherwise since changes nothing here."""
+    if not signature:
+        return False
+
+    def meaning(data, version):
+        kept = {**data, "findings": [{key: value for key, value in row.items() if key != "not_covered_by_source"}
+                                     for row in data.get("findings", [])]}
+        if version == "story_agent.v5-audience":
+            # Before v6 the length ignored the pauses (legacy_length); entry and rate, which it follows, are signed.
+            kept.pop("length", None)
+        return digest(kept)
+    saved = read_optional_json(folder / "material.json")
+    try:
+        task = (folder / "TASK.md").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return False
+    return isinstance(saved, dict) and any(
+        signature == digest({"version": version, "input": input_hash, "material": saved, "task": task}) and
+        meaning(saved, version) == meaning(material_data, version) for version in LEGACY_SESSION_VERSIONS)
+
+
+def accepted_draft(folder: Path, rated: list[dict], context: dict) -> tuple[EpisodeScript, dict | None]:
+    """The draft the run takes from a finished session: draft.json, or the best-rated draft of its critiques that passes
+    the checks, where draft.json fails them or is itself a draft rated lower (critique_standing asks the agent to go
+    back to it). With the second, what was taken and why. A draft.json changed since its last critique has no rating
+    and stands."""
+    draft, errors = None, []
+    try:
+        draft = EpisodeScript.model_validate_json((folder / "draft.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        failure = AppError(f"Der Erzähl-Agent hat keine gültige Fassung abgegeben: {exc}", code="story_agent_failed",
+                           status="blocked")
+    else:
+        # Checked with the run's own context, never with a file the session could change.
+        errors = draft_errors(folder, draft, context=context)
+        failure = AppError("Die Fassung des Erzähl-Agenten verletzt die Prüfungen: " + " ".join(errors),
+                           code="story_agent_failed", status="blocked") if errors else None
+    if errors:
+        write_json(folder / "errors.json", errors)
+    own = next((row for row in reversed(rated) if draft is not None and digest(row["draft"]) == digest(draft.model_dump())),
+               None)
+    for row in sorted(rated, key=lambda row: (rating(row), row["round"]), reverse=True):
+        if not failure and (own is None or rating(row) <= rating(own)):
+            break
+        candidate = EpisodeScript.model_validate(row["draft"])
+        if row is not own and not draft_errors(folder, candidate, context=context):
+            return candidate, {"critique": row["round"], "scores": row["scores"],
+                               "instead_of": {"critique": own["round"], "scores": own["scores"]} if own else "draft.json",
+                               "errors": errors}
+    if failure:
+        raise failure
+    return draft, None
 
 
 def write_episode(pipeline, plan, entry) -> list[Path]:
@@ -904,15 +1163,13 @@ def write_episode(pipeline, plan, entry) -> list[Path]:
     outputs = [destination, stamp, folder / "entry.json", folder / "plan.md"]
     saved = read_optional_json(stamp, {}) if stamp.is_file() else {}
     if destination.is_file() and isinstance(saved, dict) and saved.get("sha256") == file_hash(destination):
-        # A draft a session before v6 left and the run accepted stands too, with the task and the length it then had.
-        legacy = digest({"version": LEGACY_SESSION_VERSION, "input": pipeline.input_hash,
-                         "material": {**material_data, "length": legacy_length(entry, context["rate"])},
-                         "task": task_text(pipeline.config.language, entry.target_minutes, critiques, cast=cast,
-                                           revision=revising)})
-        if saved.get("input_hash") in (signature, legacy):
+        # A draft a session of an earlier version left and the run accepted stands too.
+        if saved.get("input_hash") == signature or same_task(folder, saved.get("input_hash"), pipeline.input_hash,
+                                                              material_data):
             return [path for path in outputs if path.is_file()]
     # The signature the folder's last session was prepared with, kept beside it (prepare).
     prepared = (read_optional_json(commands_folder(folder) / "context.json", {}) or {}).get("signature")
+    continues = prepared == signature or same_task(folder, prepared, pipeline.input_hash, material_data)
     earlier = None
     if (folder / "session.json").exists() or (folder / "draft.json").exists():
         # An earlier session's files stay beside the new one (attempts/NN), never under it.
@@ -921,36 +1178,33 @@ def write_episode(pipeline, plan, entry) -> list[Path]:
         for path in list(folder.iterdir()):
             if path.name != "attempts":
                 shutil.move(str(path), attempt / path.name)
-        earlier = attempt if prepared == signature else None
+        earlier = attempt if continues else None
     files = session_files(pipeline, plan, entry, material_data)
     # A session that stopped before its draft was accepted (a quota, a timeout, a failed check) on this same material
     # and task: the next one starts from what it left instead of starting over (2026-11-14 review).
     left = {name: (earlier / name).read_text(encoding="utf-8") for name in CONTINUED_FILES
             if earlier is not None and (earlier / name).is_file()}
     files.update(left)
+    # The critiques of that session go on counting, and its best draft stays (serve_critiques, accepted_draft).
+    rated = rated_drafts(folder) if earlier is not None else []
+    if earlier is None:
+        (commands_folder(folder) / "critiques.json").unlink(missing_ok=True)
     full = prepare(folder, material=material_data, context={**context, "signature": signature}, task=task,
                    critiques=critiques, files=files)
     hashes = command_hashes(folder)
     run_agent(pipeline, folder, session_timeout(entry.target_minutes), full, material_data.get("story_material"),
-              bool({"draft.json", "plan.md"} & set(left)))
+              bool({"draft.json", "plan.md"} & set(left)), rated)
     if command_hashes(folder) != hashes:
         raise AppError("Die Befehle oder der Prüfkontext neben dem Ordner des Erzähl-Agenten wurden während der Sitzung "
                        "verändert; die Fassung wird nicht übernommen.", code="story_agent_failed", status="blocked")
-    try:
-        draft = EpisodeScript.model_validate_json((folder / "draft.json").read_text(encoding="utf-8"))
-    except (OSError, ValidationError) as exc:
-        raise AppError(f"Der Erzähl-Agent hat keine gültige Fassung abgegeben: {exc}", code="story_agent_failed",
-                       status="blocked") from exc
-    # Checked with the run's own context, never with a file the session could change.
-    errors = draft_errors(folder, draft, context=full)
-    if errors:
-        write_json(folder / "errors.json", errors)
-        raise AppError("Die Fassung des Erzähl-Agenten verletzt die Prüfungen: " + " ".join(errors),
-                       code="story_agent_failed", status="blocked")
+    draft, taken = accepted_draft(folder, rated, full)
+    if taken:
+        write_json(folder / "accepted_draft.json", taken)
     planned, _ = planned_entry(entry, folder)
     write_json(folder / "entry.json", planned.model_dump())
     write_json(destination, draft.model_dump())
-    write_json(stamp, {"input_hash": signature, "sha256": file_hash(destination)})
+    # ``version``: the checks the draft passed at the end of its session (ScriptRun.script_errors reads it).
+    write_json(stamp, {"input_hash": signature, "sha256": file_hash(destination), "version": SESSION_VERSION})
     return [path for path in outputs if path.is_file()]
 
 

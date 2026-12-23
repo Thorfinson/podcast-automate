@@ -1,6 +1,7 @@
 """Local browser workspace. Reuses the production pipelines in isolated workers."""
 from __future__ import annotations
 
+import errno
 import ipaddress
 import json
 import os
@@ -46,16 +47,17 @@ from .script_artifacts import SPOKEN_WORDS_PER_MINUTE, run_rate
 from .scripting import (REVISION_MINUTES, next_episode, outline_episodes as outline_rows, outline_hash,
                         outline_series_review, script_metrics, style_notes)
 from .elevenlabs_speech import account_voices
+from .speech_takes import recording_view
 from .speech import (ELEVENLABS_PROVIDER, OWN_AUDIO, AudioChoice, GEMINI_VOICES, PASSAGE_PROVIDERS, QWEN_VOICES, REMOTE_PROVIDERS,
                      audio_catalog, audio_generation_record, own_audio, selected_audio, same_audio_generation)
 from .music import music_hash, music_record, stored_music
-from .storage import (atomic_text, digest, file_hash, file_lock, init_project, inside, load_project, project_hash,
-                      project_lock, read_text, read_yaml, write_json, write_yaml)
+from .storage import (approval_hash, approves_brief, atomic_text, digest, file_hash, file_lock, init_project, inside,
+                      load_project, project_hash, project_lock, read_text, read_yaml, write_json, write_yaml)
 from .publish_kit import PODCAST_FILES, PODCAST_FOLDER, saved_kit, saved_podcast_kit
 from .voice_samples import (SAMPLE_TEXTS, generate_pair, pair_view, ready_pair_file, ready_sample, sample_inventory,
                             sample_path)
-from .spoken_forms import (SpokenForms, apply as apply_spoken_forms, load_forms, report as pronunciation_report,
-                           spoken_text)
+from .spoken_forms import (SpokenForms, fitting_overrides, load_forms, report as pronunciation_report, spoken_text,
+                           with_override)
 from .studio_progress import memo
 from .studio_messages import clean, language_of, paths_only, user_text
 from . import project_versions, provided_works, studio_allowances, studio_settings, studio_text, subscriptions
@@ -122,6 +124,40 @@ SCRIPT_ACTIONS = {"plan", "replan", "script", "episode", "episodes", "revise", "
 DIAGNOSTIC_FILES = re.compile(r"(runs/\w[\w.-]*/(?:\w[\w.-]*/)*\w[\w.-]*\.(?:txt|md|json)|studio/failures/\w[\w.-]*\.txt"
                               r"|studio/stderr/[a-f0-9]{32}\.log)")
 CHAT_LIMIT_STEP = 50
+# Refusals of a start that only mean "not now": a waiting row keeps its approval and is tried again on a later pass.
+NOT_NOW = {"audio_capacity", "project_busy", "studio_capacity", "episode_busy", "gpu_busy", "studio_restarting",
+           "studio_stopping"}
+# What one project's files or state can raise in a scheduler step.
+PROJECT_TROUBLE = (AppError, OSError, ValueError, KeyError, TypeError, AttributeError)
+# A download nobody reads any more ends after this long, so it does not hold its recording or its ZIP for ever.
+STALLED_DOWNLOAD_SECONDS = 600
+# How long a starting server waits for its port (bound_server).
+PORT_WAIT_SECONDS = 5
+
+
+@contextmanager
+def own_trouble(project, step):
+    """One project's trouble costs a scheduler step only that project: it is logged, and the others go on. Review
+    2026-12-23: a queued episode whose folder had gone to the archive raised FileNotFoundError on every pass, and no
+    recording of any later project started any more."""
+    try:
+        yield
+    except PROJECT_TROUBLE as exc:
+        logger("studio").warning("%s: %s übersprungen (%s).", step, project, type(exc).__name__, exc_info=exc)
+
+
+def refuse_row(rows, matches, exc):
+    """Keep in a waiting row why it did not start; it no longer waits, and the page shows the reason."""
+    for row in rows:
+        if matches(row):
+            if isinstance(exc, AppError):
+                stored_message(row, exc.args[0] if exc.args else str(exc), "error")
+                row["error_code"] = exc.code
+            else:
+                stored_message(row, t("server.request.failed"), "error")
+                row["error_code"] = "processing_failed"
+
+
 # What a project card needs of a research question: its state and what the resume and stop decisions count
 # (app.js blockedSettled, unadvised, canResume). Findings, sources and review notes made the list 2 MB, read
 # again on every poll (2026-10-01); the project page still gets the whole rows.
@@ -756,23 +792,48 @@ def revision_key(row):
     return SERIES_KEY if (row.get("data") or {}).get("action") == "episodes" else row.get("episode")
 
 
+def revision_request(payload):
+    """A fingerprint of what a revision asks for: the episode, the feedback and the length."""
+    return digest([payload.get("episode"), str(payload.get("message", "")).strip(), payload.get("minutes")])
+
+
 def revision_queue_view(rows):
-    """The waiting rows as the reader and the series page show them: what, place, length and the start of the
-    feedback."""
+    """The waiting rows as the reader and the series page show them: what, place, length and the feedback."""
     return [{"episode": row.get("episode"), "key": revision_key(row),
              "action": (row.get("data") or {}).get("action", "revise"), "position": number,
              "queued_at": row.get("queued_at"), "minutes": (row.get("data") or {}).get("minutes"),
-             "message": str((row.get("data") or {}).get("message", ""))[:240],
+             # Whole, not its first 240 characters: a removed row takes its feedback with it.
+             "message": str((row.get("data") or {}).get("message", "")),
              **(queue_error(row) if row.get("error") else {})}
             for number, row in enumerate(rows, 1)]
 
 
-def revisions_held(root):
-    """Whether a stopped script run of the project holds the waiting revisions. A new script job takes job.json and
+# The stopped script jobs the user let the waiting revisions pass (Studio.revision_queue, ``release``).
+REVISIONS_RELEASED = Path("studio") / "revisions_released.json"
+
+
+def released_jobs(root):
+    rows = (read_json(root / REVISIONS_RELEASED, {}) or {}).get("job_ids")
+    return [row for row in rows if isinstance(row, str)] if isinstance(rows, list) else []
+
+
+def revisions_holder(root):
+    """The stopped script job that holds the project's waiting revisions, or None. A new script job takes job.json and
     supersedes a paused job of its own lane (park), so a queued revision started over a stopped run would take its
-    stop card and decisions with it; the queue waits until the run is resumed and done."""
-    return any((job := read_json(path, {}) or {}).get("status") in ATTENTION and lane(job) == "script"
-               for path in (root / "studio/job.json", root / "studio/paused_script.json"))
+    stop card and decisions with it; the queue waits until the run is resumed and done, or until the user lets it go
+    on past exactly this job (review 2026-12-23: a run that can never be resumed held the queue for good, and the
+    only way on was to remove the rows with their feedback)."""
+    released = released_jobs(root)
+    for path in (root / "studio/job.json", root / "studio/paused_script.json"):
+        job = read_json(path, {}) or {}
+        if job.get("status") in ATTENTION and lane(job) == "script" and job.get("id") not in released:
+            return job
+    return None
+
+
+def revisions_held(root):
+    """Whether a stopped script run of the project holds the waiting revisions (revisions_holder)."""
+    return revisions_holder(root) is not None
 
 
 # What of a project can need a key, in the order the reminder names them (web/app.js KEY_NEED_TEXT), and which key.
@@ -927,8 +988,9 @@ def episode_view(folder, table, table_key, language):
         script = EpisodeScript.model_validate(read_yaml(script_file))
         # The audio decision, not the last run report, holds what the operator set by hand.
         decision = read_yaml(decision_file) if decision_file.is_file() else {}
-        overrides = {k: v for k, v in (decision.get("spoken_overrides") or {}).items()
-                     if isinstance(k, str) and isinstance(v, str) and v.strip()}
+        script_hash = file_hash(script_file)
+        # A form set for a sentence a revision changed is shown for checking and not spoken (fitting_overrides).
+        overrides, stale = fitting_overrides(decision, script, script_hash)
         # Estimated at the words a minute its run wrote it at (D-184): 130 for a run before 2026-11-01.
         try:
             run_id = json.loads((folder / "latest.json").read_text(encoding="utf-8"))["run_id"]
@@ -940,10 +1002,10 @@ def episode_view(folder, table, table_key, language):
         # (scripting.revision_minutes).
         plan = read_yaml(folder / "episode_plan.yaml") if (folder / "episode_plan.yaml").is_file() else {}
         planned = plan.get("target_minutes") if isinstance(plan, dict) else None
-        return {"script": script.model_dump(), "hash": file_hash(script_file),
+        return {"script": script.model_dump(), "hash": script_hash,
                 "readable_hash": file_hash(folder / "script.md"), "metrics": metrics,
                 "planned_minutes": planned if isinstance(planned, (int, float)) else None,
-                "spoken_overrides": overrides,
+                "spoken_overrides": overrides, "spoken_stale": stale,
                 # Computed from the published text, the table and the overrides, with no model
                 # call, so a reader sees the difficult tokens before the first audio run.
                 "pronunciation": pronunciation_report(script, table, language=language, overrides=overrides),
@@ -989,6 +1051,7 @@ class Studio:
         self.workers = {}  # project root -> (process, uses the GPU) of its main job
         self.audio_processes = {}
         self.scheduler = None
+        self.checking = threading.Lock()  # one workspace_check at a time
         # Reachable from the home network too (``pla studio --lan``); the port is the one actually bound.
         self.lan, self.port = False, None
         # Restart when idle (restart_when_idle): the code this server started with, the user's request, and the
@@ -996,10 +1059,19 @@ class Studio:
         self.instance = uuid.uuid4().hex
         self.code_stamp = code_fingerprint()
         self.restart_requested = self.restarting = False
+        # Set once the Studio is being quit: from then on nothing starts any more (``closing``).
+        self.stopping = False
+        # Workers of the Studio before this one that still run (note_earlier_workers): they count in the limits.
+        self.earlier = []
         self.restart_hook = None
         # The call that lets the computer sleep again while no stopped run waits (keep_awake_while_waiting).
         self.awake_release = None
         configure_path(self.workspace)
+
+    @property
+    def closing(self):
+        """Nothing new starts any more: a restart is asked for or under way, or the Studio is being quit."""
+        return self.stopping or self.restarting or self.restart_requested
 
     def root(self, project):
         root = inside(self.projects, identifier(project))
@@ -1092,6 +1164,20 @@ class Studio:
             view = generate_pair(self.projects, voices, styles, language, self.google_key or None, pace=pace)
         return view
 
+    def workspace_check(self):
+        """The connection check for a workspace without a project, by its settings: a new user sees what is missing
+        before the first project (review 2026-12-23). The programs' own status commands and no model call, one check at
+        a time, without the Studio's lock."""
+        from .studio_worker import connection_checks
+        with self.mutex:
+            audio = AudioChoice.model_validate(self.settings_view()["settings"]["audio"])
+            runtime = self.runtime()
+            keys = {"api_key": self.key, "google_key": self.google_key, "anthropic_key": self.anthropic_key,
+                    "perplexity_key": self.perplexity_key, "elevenlabs_key": self.elevenlabs_key}
+        with self.checking:
+            return {"checks": connection_checks(runtime, audio, {**{name: key or None for name, key in keys.items()},
+                                                                 "ui_language": studio_text.current_language()})}
+
     def bootstrap(self):
         projects = self.project_list()
         return {"app": "podcast-studio", "workspace": str(self.workspace),
@@ -1101,7 +1187,10 @@ class Studio:
                                  "light_status": True, "podcast_kit_downloads": True, "project_versions": True,
                                  # The queue's hold, empty and move (D-195): a server before them took a move for a
                                  # removal, and the page is read from disk while an older server still runs.
-                                 "audio_queue_controls": True},
+                                 "audio_queue_controls": True,
+                                 # The connection check without a project, and the revision queue's way past a stopped
+                                 # run (review 2026-12-23).
+                                 "workspace_check": True, "revision_queue_release": True},
                 "attachment_limits": {"files": attachments.MAX_FILES, "file_bytes": attachments.MAX_FILE_BYTES,
                                       "docx_bytes": attachments.MAX_DOCX_BYTES, "transfer_bytes": attachments.MAX_TRANSFER_BYTES,
                                       "total_bytes": attachments.MAX_TOTAL_BYTES},
@@ -1466,8 +1555,19 @@ class Studio:
         return {"queued": True, "episode": row["episode"], "key": revision_key(row), "position": len(rows)}
 
     def revision_queue(self, project, data):
-        """Take a waiting row out of the queue: an episode's revision, or the remaining episodes (``key``)."""
+        """Take a waiting row out of the queue: an episode's revision, or the remaining episodes (``key``). With
+        ``release`` the queue goes on past the stopped script job ``job_id`` that holds it (revisions_holder); that
+        job's run stays on disk, and a later stop holds the queue again."""
         root = self.root(project)
+        if data.get("release") is True:
+            holder = revisions_holder(root)
+            if holder is not None:
+                if not isinstance(holder.get("id"), str) or data.get("job_id") != holder["id"]:
+                    raise AppError(t("server.revisions.release"), code="job_changed")
+                # A project may hold two stopped script jobs, one of them parked: each is let go by its own click.
+                write_json(root / REVISIONS_RELEASED, {"job_ids": [*released_jobs(root), holder["id"]][-20:],
+                                                       "released_at": now()})
+            return {"revision_queue": revision_queue_view(read_revisions(root)), "revisions_held": revisions_held(root)}
         key = data.get("key", data.get("episode"))
         if not isinstance(key, str):
             raise AppError(t("server.queue.episode"), code="unknown_episode")
@@ -1482,28 +1582,28 @@ class Studio:
         of the remaining episodes (D-192) starts as „Alle weiteren Folgen“ would, at its length. While a restart is asked
         for, the rows wait for the new server."""
         started = []
-        if self.restart_requested or self.restarting:
+        if self.closing:
             return started
         for path in sorted(self.projects.glob("*/studio/revision_queue.json")):
             root, project = path.parents[1], path.parents[1].name
-            with self.mutex:
+            with own_trouble(project, "Warteschlange der Überarbeitungen"), self.mutex:
                 rows = [row for row in read_revisions(root) if not row.get("error")]
-                if not rows or revisions_held(root) or not self.ready_to_start(root):
+                if not rows or not self.ready_to_start(root):
+                    continue
+                self.settle(root)  # A run whose worker died holds the queue like any other stopped run.
+                if revisions_held(root):
                     continue
                 row = rows[0]
                 try:
                     self.start(project, {**row["data"], "from_queue": True})
-                except AppError as exc:
-                    if exc.code in {"project_busy", "studio_capacity", "studio_restarting"}:
+                except (AppError, ValueError, KeyError, TypeError) as exc:
+                    if getattr(exc, "code", None) in NOT_NOW:
                         continue
                     saved = read_revisions(root)
-                    for item in saved:
-                        if revision_key(item) == revision_key(row):
-                            stored_message(item, exc.args[0] if exc.args else str(exc), "error")
-                            item["error_code"] = exc.code
+                    refuse_row(saved, lambda item: revision_key(item) == revision_key(row), exc)
                     write_revisions(root, saved)
                     logger("studio").warning("Auftrag aus der Warteschlange der Überarbeitungen nicht gestartet (%s): %s",
-                                             exc.code, exc)
+                                             getattr(exc, "code", type(exc).__name__), exc)
                     continue
                 started.append((project, revision_key(row)))
                 logger("studio").info("Auftrag aus der Warteschlange der Überarbeitungen gestartet: %s %s", project,
@@ -1551,11 +1651,11 @@ class Studio:
         its reason instead of starting, and one waiting for a place or a key simply waits. A held queue starts
         nothing (D-195), and while a restart is asked for every row waits for the new server."""
         started = []
-        if self.restart_requested or self.restarting:
+        if self.closing:
             return started
         for path in sorted(self.projects.glob("*/studio/audio_queue.json")):
             root, project = path.parents[1], path.parents[1].name
-            with self.mutex:
+            with own_trouble(project, "Warteschlange der Vertonung"), self.mutex:
                 if queue_held(root):
                     continue
                 for row in [row for row in read_queue(root) if not row.get("error")]:
@@ -1567,16 +1667,19 @@ class Studio:
                         break
                     try:
                         self.start(project, {**row["data"], "from_queue": True})
-                    except AppError as exc:
-                        if exc.code in {"audio_capacity", "project_busy", "studio_capacity", "episode_busy"}:
+                    except OSError as exc:
+                        # A file held or missing for a moment: the row keeps its approval, the next one is tried.
+                        logger("studio").warning("Vertonung aus der Warteschlange wartet weiter (%s): %s",
+                                                 type(exc).__name__, row.get("episode"), exc_info=exc)
+                        continue
+                    except (AppError, ValueError, KeyError, TypeError) as exc:
+                        if getattr(exc, "code", None) in NOT_NOW:
                             break
                         rows = read_queue(root)
-                        for saved in rows:
-                            if saved.get("episode") == row["episode"]:
-                                stored_message(saved, exc.args[0] if exc.args else str(exc), "error")
-                                saved["error_code"] = exc.code
+                        refuse_row(rows, lambda saved: saved.get("episode") == row["episode"], exc)
                         write_queue(root, rows)
-                        logger("studio").warning("Vertonung aus der Warteschlange nicht gestartet (%s): %s", exc.code, exc)
+                        logger("studio").warning("Vertonung aus der Warteschlange nicht gestartet (%s): %s",
+                                                 getattr(exc, "code", type(exc).__name__), exc)
                         continue
                     started.append((project, row["episode"]))
                     logger("studio").info("Vertonung aus der Warteschlange gestartet: %s %s", project, row["episode"])
@@ -1588,25 +1691,27 @@ class Studio:
         current = time.time() if now_seconds is None else now_seconds
         due, seen = [], set()
         for path in sorted([*self.projects.glob("*/studio/job.json"), *self.projects.glob("*/studio/paused_*.json")]):
-            job = read_json(path)
-            if not isinstance(job, dict):
-                continue
-            plan = auto_resume(job)
-            at = parse_iso(plan[1]) if plan and plan[1] else None
-            if at is None or at.timestamp() > current:
-                continue
-            run_id, project = job["run"]["run_id"], path.parents[1].name
-            if (project, run_id) in seen:
-                continue
-            seen.add((project, run_id))
-            count = job.get("auto_resume_count", 0)
-            due.append((project, run_id, count if type(count) is int and count >= 0 else 0))
+            project = path.parents[1].name
+            with own_trouble(project, "Automatische Fortsetzung"):
+                job = read_json(path)
+                if not isinstance(job, dict):
+                    continue
+                plan = auto_resume(job)
+                at = parse_iso(plan[1]) if plan and plan[1] else None
+                if at is None or at.timestamp() > current:
+                    continue
+                run_id = job["run"]["run_id"]
+                if (project, run_id) in seen:
+                    continue
+                seen.add((project, run_id))
+                count = job.get("auto_resume_count", 0)
+                due.append((project, run_id, count if type(count) is int and count >= 0 else 0))
         return due
 
     def resume_due(self, now_seconds=None):
         started = []
         for project, run_id, count in self.due_resumes(now_seconds):
-            with self.mutex:
+            with own_trouble(project, "Automatische Fortsetzung"), self.mutex:
                 try:
                     if not self.ready_to_start(self.root(project)):
                         continue  # Due again on the next pass, once the project and a place are free.
@@ -1627,7 +1732,9 @@ class Studio:
         current = time.time() if now_seconds is None else now_seconds
         started, seen = [], set()
         for path in sorted([*self.projects.glob("*/studio/job.json"), *self.projects.glob("*/studio/paused_*.json")]):
-            job = read_json(path)
+            job = None
+            with own_trouble(path.parents[1].name, "Anmeldeprüfung"):
+                job = read_json(path)
             if not isinstance(job, dict) or job.get("status") not in {"blocked", "failed"}:
                 continue
             run = job.get("run") or {}
@@ -1653,7 +1760,7 @@ class Studio:
                 continue
             if not ready:
                 continue
-            with self.mutex:
+            with own_trouble(project, "Anmeldeprüfung"), self.mutex:
                 try:
                     if not self.ready_to_start(root):
                         continue
@@ -1665,16 +1772,36 @@ class Studio:
         return started
 
     def ready_to_start(self, root, gpu=False):
-        """Whether a main job of this project could start now by start's own rules (no restart pending, the project
-        idle and unlocked, a place free), checked before the scheduler commits to anything."""
-        if self.restarting or self.restart_requested:
+        """Whether a main job of this project could start now by start's own rules (no restart or quit pending, the
+        project idle and unlocked, a place free), checked before the scheduler commits to anything."""
+        if self.closing:
             return False
         try:
             self.idle(root)
         except AppError:
             return False
-        workers = self.active_workers()
-        return len(workers) < MAX_PROJECT_JOBS and not (gpu and any(uses_gpu for _, uses_gpu in workers.values()))
+        places = self.main_jobs()
+        return len(places) < MAX_PROJECT_JOBS and not (gpu and any(places))
+
+    def settle(self, root):
+        """The project's main job as saved, after one still marked running without a living worker was written as
+        interrupted (vanished). Pages did that only when they asked for the project: with none open, a run whose worker
+        was killed kept „running“, so neither the revision queue's hold nor park saw a stopped run, and a queued
+        revision took its place and its stop card (review 2026-12-23). The caller holds the mutex."""
+        path = root / "studio/job.json"
+        job = read_json(path, {}) or {}
+        if job.get("status") == "running" and self.worker(root) is None:
+            # The worker may have written its final result just before its end was observed.
+            job = read_json(path, {}) or {}
+            if job.get("status") == "running":
+                job = self.vanished(root, path, job, None)
+        return job
+
+    def settle_jobs(self):
+        """The scheduler's first step: settle every project's main job, so the steps after it see what really runs."""
+        for path in sorted(self.projects.glob("*/studio/job.json")):
+            with own_trouble(path.parents[1].name, "Abgleich der Aufträge"), self.mutex:
+                self.settle(path.parents[1])
 
     def stopped_jobs(self, root):
         """The project's stopped main job and its parked jobs, as saved (job.json first)."""
@@ -1689,6 +1816,11 @@ class Studio:
 
     def start_scheduler(self):
         if self.scheduler is None:
+            for step in (self.note_earlier_workers, self.bind_queued_approvals):
+                try:
+                    step()
+                except Exception:  # Neither may keep the Studio from starting.
+                    logger("studio").warning("Start: %s übersprungen.", step.__name__, exc_info=True)
             self.scheduler = threading.Thread(target=self._schedule_loop, daemon=True)
             self.scheduler.start()
 
@@ -1702,7 +1834,7 @@ class Studio:
             root, project = path.parent, path.parent.name
             if not any(studio_allowances.allowances(root).values()):
                 continue
-            with self.mutex:
+            with own_trouble(project, "Vorab-Erlaubnisse"), self.mutex:
                 for job in self.stopped_jobs(root):
                     code = stop_code(job)[0]
                     granted = studio_allowances.awaiting_resume(root, job)
@@ -1775,7 +1907,8 @@ class Studio:
     def _schedule_loop(self):
         while True:
             time.sleep(SCHEDULER_INTERVAL_SECONDS)
-            for step, failure in ((self.resume_due, "Automatische Fortsetzung übersprungen."),
+            for step, failure in ((self.settle_jobs, "Abgleich der Aufträge übersprungen."),
+                                  (self.resume_due, "Automatische Fortsetzung übersprungen."),
                                   (self.resume_after_login, "Anmeldeprüfung übersprungen."),
                                   (self.apply_allowances, "Vorab-Erlaubnisse übersprungen."),
                                   (self.start_queued, "Warteschlange der Vertonung übersprungen."),
@@ -1814,13 +1947,63 @@ class Studio:
             release()
         return waiting
 
+    def bind_queued_approvals(self):
+        """Rows approved before 2026-12-23 name the whole brief, limits included, so the next change on the settings page
+        would refuse them. One that still fits is bound to what an approval covers (storage.approval_hash)."""
+        for path in sorted(self.projects.glob("*/studio/audio_queue.json")):
+            root = path.parents[1]
+            with own_trouble(root.name, "Warteschlange der Vertonung"), self.mutex:
+                rows, changed = read_queue(root), False
+                config = load_project(root)
+                for row in rows:
+                    data = row.get("data") or {}
+                    if data.get("config_hash") == project_hash(config):
+                        data["config_hash"], changed = approval_hash(config), True
+                if changed:
+                    write_queue(root, rows)
+
+    def note_earlier_workers(self):
+        """Remember the workers an earlier Studio of this workspace left running (its window was closed hard; they go on
+        by design), each verified by pid and start time. They count in every limit until they end: before, queued
+        recordings started beside them, past ElevenLabs' three requests or a second Qwen on the same graphics card
+        (review 2026-12-23)."""
+        found = []
+        for path in sorted([*self.projects.glob("*/studio/job.json"), *self.projects.glob("*/studio/audio_jobs/*.json")]):
+            recording = path.parent.name == "audio_jobs"
+            root = path.parents[2 if recording else 1]
+            with own_trouble(root.name, "Laufende Aufträge"):
+                process = self.external_worker(root, path)
+                if process is None:
+                    continue
+                job = read_json(path, {}) or {}
+                found.append({"process": process, "root": root, "recording": recording, "episode": job.get("episode"),
+                              "provider": job.get("provider"), "gpu": not recording and lane(job) == "audio"})
+        self.earlier = found
+
+    def earlier_running(self, *, recording):
+        """The rows of note_earlier_workers whose worker still runs: recordings, or main jobs."""
+        self.earlier = [row for row in self.earlier if row["process"].poll() is None]
+        return [row for row in self.earlier if row["recording"] is recording]
+
     def active_audio(self):
         return {key: value for key, value in self.audio_processes.items() if value[0].poll() is None}
 
+    def recordings(self):
+        """Every running remote recording of this workspace as (project root, episode), an earlier Studio's included."""
+        return [(root, episode) for _, root, episode in self.active_audio().values()] + [
+            (row["root"], row["episode"]) for row in self.earlier_running(recording=True)]
+
+    def main_jobs(self):
+        """Every running main job of this workspace, an earlier Studio's included: whether each uses the GPU."""
+        own = self.active_workers()
+        return [gpu for _, gpu in own.values()] + [row["gpu"] for row in self.earlier_running(recording=False)
+                                                   if row["root"] not in own]
+
     def active_elevenlabs(self):
-        """This server's running ElevenLabs recordings of every project: the plan counts their requests together."""
+        """The running ElevenLabs recordings of every project: the plan counts their requests together."""
         return sum((read_json(audio_job_path(root, job_id), {}) or {}).get("provider") == ELEVENLABS_PROVIDER
-                   for job_id, (_, root, _) in self.active_audio().items())
+                   for job_id, (_, root, _) in self.active_audio().items()) + sum(
+            row["provider"] == ELEVENLABS_PROVIDER for row in self.earlier_running(recording=True))
 
     def active_workers(self):
         return {root: value for root, value in self.workers.items() if value[0].poll() is None}
@@ -1837,6 +2020,11 @@ class Studio:
         job = read_json(root / "studio/job.json", {}) or {}
         return job.get("action") in TEXT_ACTIONS or (
             job.get("action") == "resume" and (job.get("run") or {}).get("kind") in {"research", "script"})
+
+    def text_job_holds(self, root):
+        """own_text_job for a request that does not hold the mutex: jobs start and end meanwhile."""
+        with self.mutex:
+            return self.own_text_job(root)
 
     def diagnostic(self, project, relative):
         """A failure receipt, worker output or run report the Studio names in a stop message, as plain text."""
@@ -2005,13 +2193,14 @@ class Studio:
             report = read_json(folder / "audio_latest.json", {})
             row["audio"] = [part["audio"] for part in report.get("parts", []) if inside(root, part["audio"]).is_file()]
             # A recording reports the voices of its episode, swapped in an even one when the roles alternate, with the
-            # third host's in a project that has one (episode_audio's voiced, D-179), and the choice as its language
+            # third host's in an episode that has one (episode_audio's voiced, D-179), and the choice as its language
             # speaks it (D-147). Until 2026-11-08 the third host's voice was left out here, so every recording of a
             # three-host project read „geändert: Stimmen“ although it spoke the chosen voices.
             stored = report.get("audio_generation", {"provider": "qwen3_local", "voices": report.get("voices")})
             current = audio.for_language(config.language).model_dump()
             try:
-                voices = audio.for_episode(folder.name).for_hosts(config).voices
+                voices = audio.for_episode(folder.name).for_hosts(
+                    config, {segment["speaker_id"] for segment in row["script"]["segments"]}).voices
             except AppError as exc:
                 if exc.code != "third_voice_required":
                     raise
@@ -2036,6 +2225,10 @@ class Studio:
             seconds = report.get("total_seconds") or sum(part.get("duration_seconds") or 0 for part in report.get("parts", []))
             row["audio_seconds"] = round(seconds) if row["audio"] and isinstance(seconds, (int, float)) else None
             if full:
+                # What the recording was billed for and what its takes cost (speech_takes); an ElevenLabs recording's come
+                # from some fifty small files, which never change.
+                row.update(memo(("recording_view", str(folder)), [folder / "audio_latest.json"],
+                                lambda: recording_view(root, report)))
                 row["review_notes"] = review_notes((reported or {}).get(folder.name))
                 row["expression"] = reading_expression(root, folder.name, row["hash"],
                                                        backchannels=audio.provider in PASSAGE_PROVIDERS)
@@ -2103,19 +2296,21 @@ class Studio:
         parked = self.parked_jobs(root)
         latest_job = project_job(main, jobs, parked[0] if parked else None)
         chat_budget = read_json(root / "studio/assistant/budget.json", {}) or {}
-        active_audio = self.active_audio()
-        active_here = sum(value[1] == root for value in active_audio.values())
+        recordings = self.recordings()
+        active_here = sum(where == root for where, _ in recordings)
         music_view, music = project_music(root)
         limit = MAX_PARALLEL if execution.audio == "parallel" and audio.remote else 1
-        available = min(limit - active_here, MAX_PARALLEL - len(active_audio))
+        available = min(limit - active_here, MAX_PARALLEL - len(recordings))
         if audio.provider == ELEVENLABS_PROVIDER:
             spoken = self.active_elevenlabs()
             available = min(available, MAX_ELEVENLABS_RECORDINGS - spoken)
             if limit > MAX_ELEVENLABS_RECORDINGS:
                 limit, active_here = MAX_ELEVENLABS_RECORDINGS, spoken
-        table = load_forms(root)
+        table, holder = load_forms(root), revisions_holder(root)
         data = {"id": project, "config": config.model_dump(mode="json"),
                 "config_hash": project_hash(config), "host_labels": host_labels(config),
+                # What an audio approval binds of the brief: without the limits every project shares (storage).
+                "approval_config_hash": approval_hash(config),
                 # The version number and the starting library a new version brought along (project_versions).
                 "version": project_versions.view(root),
                 "text": studio_settings.text_data(root, TextChoice().model_dump()),
@@ -2138,7 +2333,10 @@ class Studio:
                                           held=queue_held(root)),
                 "audio_queue_held": queue_held(root),
                 # Revisions asked for while the project worked (D-191), and whether a stopped run holds them.
-                "revision_queue": revision_queue_view(read_revisions(root)), "revisions_held": revisions_held(root),
+                "revision_queue": revision_queue_view(read_revisions(root)), "revisions_held": holder is not None,
+                "revisions_held_by": None if holder is None else {
+                    "job_id": holder.get("id"), "run_id": (holder.get("run") or {}).get("run_id"),
+                    "code": stop_code(holder)[0]},
                 # The page queues „Alle weiteren Folgen“ while the project works only on a server that does (D-192).
                 "queues_series": True,
                 # „Nach dieser Folge anhalten“ on a server that knows it (D-207), and whether the running job was asked.
@@ -2435,19 +2633,19 @@ class Studio:
             raise AppError(t("server.episode.unpublished"), code="unknown_episode")
         script = EpisodeScript.model_validate(read_yaml(script_file))
         segment = next((s for s in script.segments if s.segment_id == segment_id), None)
-        if segment is None:
-            raise AppError(t("server.spoken.segment"), code="invalid_request")
         with self.decision_lock(root, folder):
             decision = read_yaml(folder / "audio_review.yaml") if (folder / "audio_review.yaml").is_file() else {}
-            overrides = dict(decision.get("spoken_overrides") or {})
-            # The text the table already produces is not an override; storing it would freeze the
-            # segment against later table changes without changing what is heard today.
-            if spoken.strip() and spoken.strip() != apply_spoken_forms(segment.text, load_forms(root)):
-                overrides[segment_id] = spoken.strip()
+            if segment is not None:
+                decision = with_override(decision, segment, spoken, load_forms(root))
+            elif not spoken.strip() and segment_id in (decision.get("spoken_overrides") or {}):
+                # The form of a segment a revision removed can only be dropped.
+                decision = {**decision, **{key: {k: v for k, v in decision[key].items() if k != segment_id}
+                                           for key in ("spoken_overrides", "spoken_override_texts") if decision.get(key)}}
             else:
-                overrides.pop(segment_id, None)
-            write_yaml(folder / "audio_review.yaml", {**decision, "spoken_overrides": overrides})
-        return {"episode": episode, "spoken_overrides": overrides}
+                raise AppError(t("server.spoken.segment"), code="invalid_request")
+            write_yaml(folder / "audio_review.yaml", decision)
+        overrides, stale = fitting_overrides(decision, script, file_hash(script_file))
+        return {"episode": episode, "spoken_overrides": overrides, "spoken_stale": stale}
 
     @staticmethod
     @contextmanager
@@ -2591,6 +2789,10 @@ class Studio:
 
     def start(self, project, data):
         root = self.root(project)
+        if self.stopping:
+            # Stopping a job frees its place, and the scheduler's next pass gave it to a queued, paid recording that the
+            # same quit then killed (review 2026-12-23).
+            raise AppError(t("server.start.stopping"), code="studio_stopping")
         if self.restarting:
             raise AppError(t("server.start.restarting"), code="studio_restarting")
         if self.restart_requested:
@@ -2659,7 +2861,7 @@ class Studio:
                 raise AppError(t("server.start.plan_required"), code="plan_required")
             payload["run_id"] = work.name
             payload["plan_hash"] = data.get("plan_hash")
-            if action == "script" and payload["plan_hash"] != outline_hash(work):
+            if action == "script" and payload["plan_hash"] != self.outline_hash(work):
                 raise AppError(t("server.start.plan_changed"), code="plan_changed")
             if action == "script" and next_episode(root, work.name) is None:
                 raise AppError(t("server.start.series_written"), code="series_written")
@@ -2668,7 +2870,7 @@ class Studio:
             work = self.outline_work(root)
             if work is None:
                 raise AppError(t("server.start.plan_required"), code="plan_required")
-            if (read_json(work / "plan_approval.json") or {}).get("plan_hash") != outline_hash(work):
+            if (read_json(work / "plan_approval.json") or {}).get("plan_hash") != self.outline_hash(work):
                 raise AppError(t("server.start.outline_approval"), code="plan_approval_required")
             payload["run_id"] = work.name
             remaining = next_episode(root, work.name)
@@ -2690,13 +2892,25 @@ class Studio:
                 if not rerender and data.get("approve_audio") is not True:
                     raise AppError(t("server.audio.approve"), code="audio_approval_required")
                 for key, name in (("script_hash", "script.yaml"), ("readable_hash", "script.md")):
-                    if data.get(key) != file_hash(root / "episodes" / episode / name):
+                    text = root / "episodes" / episode / name
+                    if not text.is_file():
+                        # A new outline moves the earlier series' episodes to the archive (script_artifacts), also
+                        # those whose approval still waits.
+                        raise AppError(t("server.episode.unpublished"), code="unknown_episode")
+                    if data.get(key) != file_hash(text):
                         raise AppError(t("server.audio.script_changed"), code="script_edited")
                     payload[key] = data[key]
-                payload["config_hash"] = data.get("config_hash")
                 current = load_project(root)
-                if payload["config_hash"] != project_hash(current):
+                if not approves_brief(data.get("approval_config_hash") or data.get("config_hash"), current):
                     raise AppError(t("server.audio.inputs_changed"), code="inputs_changed")
+                # Bound without the limits every project shares: one saved on the settings page while the approval waits
+                # must not refuse it (storage.approval_hash).
+                payload["config_hash"] = approval_hash(current)
+                data = {**{key: value for key, value in data.items() if key != "approval_config_hash"},
+                        "config_hash": payload["config_hash"]}
+                if data.get("montage_only") is True and not rerender:
+                    # Assemble again what is recorded, for example with the podcast's music: the recorded tags stay.
+                    payload["montage_only"] = True
                 audio = selected_audio(root, current)
                 if data.get("audio_hash") != digest(audio.model_dump()):
                     raise AppError(t("server.audio.audio_changed"), code="inputs_changed")
@@ -2751,12 +2965,12 @@ class Studio:
             if series:
                 payload["series"] = series
         if remote_episode:
-            active = self.active_audio()
-            if any(value[1:] == (root, remote_episode) for value in active.values()):
+            active = self.recordings()
+            if (root, remote_episode) in active:
                 raise AppError(t("server.audio.episode_busy"), code="episode_busy")
             limit = MAX_PARALLEL if selected_execution(root).audio == "parallel" else 1
             busy = self.worker(root) is not None
-            full = len(active) >= MAX_PARALLEL or sum(value[1] == root for value in active.values()) >= limit
+            full = len(active) >= MAX_PARALLEL or sum(where == root for where, _ in active) >= limit
             # ElevenLabs' plan counts across projects, and a resumed recording sends requests like a new one (D-188).
             plan_full = remote_provider == ELEVENLABS_PROVIDER and self.active_elevenlabs() >= MAX_ELEVENLABS_RECORDINGS
             # A held queue (D-195) keeps every new approval with the ones waiting; a resume is asked for one episode.
@@ -2773,6 +2987,8 @@ class Studio:
                 pass
             payload["parallel_remote"] = True
         else:
+            if action in QUEUED_TEXT_ACTIONS:
+                self.refuse_running(root, payload)
             if action in QUEUED_TEXT_ACTIONS and not data.get("from_queue") and (
                     any(not row.get("error") for row in read_revisions(root)) or not self.ready_to_start(root)):
                 # A revision asked for while the project works, or behind waiting ones, waits its turn instead of
@@ -2784,11 +3000,14 @@ class Studio:
             self.idle(root)
             # Outside the remote lane every audio job is local Qwen: a new one or a resumed one.
             gpu = action == "audio" or (action == "resume" and saved_run.get("kind") == "episode_audio")
-            workers = self.active_workers()
-            if len(workers) >= MAX_PROJECT_JOBS:
+            places = self.main_jobs()
+            if len(places) >= MAX_PROJECT_JOBS:
                 raise AppError(t("server.start.capacity", count=MAX_PROJECT_JOBS), code="studio_capacity")
-            if gpu and any(uses_gpu for _, uses_gpu in workers.values()):
+            if gpu and any(places):
                 raise AppError(t("server.start.gpu_busy"), code="gpu_busy")
+            # Nobody works on this project any more, so a job still marked running lost its worker: written as stopped
+            # first, it is parked or replaced like any other stopped job.
+            self.settle(root)
         payload["text"] = studio_settings.text_data(root, TextChoice().model_dump())
         payload["api_key"] = self.key or None
         # The worker hands it only to Claude on the key (studio_worker.text_key, provider_pool.use_anthropic_key).
@@ -2823,15 +3042,12 @@ class Studio:
         if action == "episodes" or payload.get("series"):
             # The series it writes, which „Nach dieser Folge anhalten“ names (job_outline).
             job["outline"] = payload.get("series") or payload["run_id"]
+        if action == "revise":
+            # What was asked for, so the same request sent twice is told from a further one (refuse_running).
+            job["request"] = revision_request(payload)
         if remote_episode:
             job.update(episode=remote_episode, provider=remote_provider)
             payload["audio_job_id"] = job["id"]
-            # Started now, whether from the queue or directly: it no longer waits.
-            write_queue(root, [row for row in read_queue(root) if row.get("episode") != remote_episode])
-        if action in QUEUED_TEXT_ACTIONS and read_revisions(root):
-            # Started now, whether from the queue or directly: it no longer waits.
-            started = revision_key({"episode": payload.get("episode"), "data": {"action": action}})
-            write_revisions(root, [row for row in read_revisions(root) if revision_key(row) != started])
         job_path = audio_job_path(root, job["id"]) if remote_episode else root / "studio/job.json"
         if not remote_episode:
             previous = read_json(root / "studio/job.json", {}) or {}
@@ -2856,6 +3072,13 @@ class Studio:
             record_worker(root, job["id"], process)
             process.stdin.write(json.dumps(payload, ensure_ascii=False))
             process.stdin.close()
+            # Only now, whether it came from the queue or directly, does the request no longer wait: a worker that did
+            # not start would have taken a paid recording's approval or a revision's feedback with it.
+            if remote_episode:
+                write_queue(root, [row for row in read_queue(root) if row.get("episode") != remote_episode])
+            if action in QUEUED_TEXT_ACTIONS and read_revisions(root):
+                started = revision_key({"episode": payload.get("episode"), "data": {"action": action}})
+                write_revisions(root, [row for row in read_revisions(root) if revision_key(row) != started])
         except OSError as exc:
             reason = exc.strerror or type(exc).__name__
             message = t("server.start.worker_failed", reason=reason)
@@ -2863,6 +3086,19 @@ class Studio:
             write_json(job_path, job)
             raise AppError(message, code="worker_start") from None
         return job
+
+    def refuse_running(self, root, payload):
+        """Refuse a revision identical to the one being written, and the remaining episodes while they are being
+        written: a second click queued the same paid work again. Another feedback or length for the same episode still
+        waits its turn, and so do the remaining episodes once the running job was asked to stop after its episode."""
+        job = self.settle(root)
+        if job.get("status") != "running":
+            return
+        if payload["action"] == "revise" and job.get("request") == revision_request(payload):
+            raise AppError(t("server.start.revision_running"), code="revision_running")
+        if (payload["action"] == "episodes" and job_outline(root, job) == payload["run_id"]
+                and not stop_after_asked(root, job)):
+            raise AppError(t("server.start.series_running"), code="revision_running")
 
     def stderr_file(self, root, job_id):
         """The worker's error output file. Files of finished jobs older than an hour are removed with it: their logs,
@@ -2944,10 +3180,21 @@ class Studio:
         return {"stop_after_episode": True}
 
     def stop_all(self):
-        for job_id, (_, root, _) in list(self.active_audio().items()):
-            self.stop(root.name, job_id)
-        for root in list(self.active_workers()):
-            self.stop(root.name)
+        """Stop every job of this server, each one even when another's stop fails; the first failure is raised at the
+        end. Whoever quits the Studio sets ``stopping`` first, or the place a stop frees is given away again."""
+        failure = None
+        jobs = [(root, job_id) for job_id, (_, root, _) in self.active_audio().items()]
+        for root, job_id in jobs + [(root, None) for root in self.active_workers()]:
+            try:
+                self.stop(root.name, job_id)
+            except (AppError, OSError, ValueError) as exc:
+                if getattr(exc, "code", None) == "no_active_job":
+                    continue  # It ended by itself in the meantime.
+                logger("studio").warning("Auftrag in %s nicht angehalten (%s): %s", root.name,
+                                         getattr(exc, "code", type(exc).__name__), exc)
+                failure = failure or exc
+        if failure is not None:
+            raise failure
 
     def media(self, project, relative):
         root = self.root(project)
@@ -2988,8 +3235,25 @@ def lan_addresses():
     return [address for address in dict.fromkeys(found) if client_scope(address, True) == "lan"]
 
 
+class StudioServer(ThreadingHTTPServer):
+    """The Studio's server. On Windows SO_REUSEADDR, which Python's server sets, lets a second server bind a port in use:
+    it then answered nothing and yet said it runs (review 2026-12-23). Elsewhere the option only allows a quick
+    restart."""
+    allow_reuse_address = os.name != "nt"
+    daemon_threads = True
+    # Connections that wait while the machine is busy. With Python's five, Windows refused a page's font on a loaded
+    # machine (2026-12-23): one page opens up to six connections, and a phone and a second tab more.
+    request_queue_size = 64
+
+
 class StudioHandler(BaseHTTPRequestHandler):
     server_version = "PodcastStudio/1.0"
+    # Whether this request's answer has begun: from then on an error can only end the connection.
+    answering = False
+
+    def send_response(self, *args, **kwargs):
+        self.answering = True
+        super().send_response(*args, **kwargs)
 
     def log_message(self, *_):
         pass  # No credentials, chat text or local paths in request logs.
@@ -3049,6 +3313,7 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def dispatch(self, mutation=False):
         app = self.server.studio
+        self.answering = False
         try:
             path = unquote(urlsplit(self.path).path)
             work = re.fullmatch(r"/api/projects/([^/]+)/work", path)
@@ -3082,17 +3347,26 @@ class StudioHandler(BaseHTTPRequestHandler):
                 if not isinstance(data, dict):
                     raise AppError(t("server.request.invalid"), code="invalid_request")
                 # A conversation sample may speak through Google for some seconds, and the list of ElevenLabs voices
-                # asks ElevenLabs; neither holds the Studio's lock.
-                with nullcontext() if path in {"/api/pair-sample", "/api/elevenlabs/voices"} else app.mutex:
+                # asks ElevenLabs, and the connection check asks the installed programs; none holds the Studio's lock.
+                with nullcontext() if path in {"/api/pair-sample", "/api/elevenlabs/voices", "/api/check"} else app.mutex:
                     if path == "/api/quit":
-                        app.stop_all()
-                        self.send_data(200, b'{"stopped":true}')
-                        threading.Thread(target=self.server.shutdown, daemon=True).start()
+                        app.stopping = True
+                        try:
+                            app.stop_all()
+                        except BaseException:
+                            app.stopping = False  # The Studio goes on, and the page says what could not be stopped.
+                            raise
+                        try:
+                            self.send_data(200, b'{"stopped":true}')
+                        finally:  # Also when the page that asked is gone already.
+                            threading.Thread(target=self.server.shutdown, daemon=True).start()
                         return
                     elif path == "/api/pair-sample":
                         result = app.pair_sample(data)
                     elif path == "/api/elevenlabs/voices":
                         result = app.elevenlabs_voices()
+                    elif path == "/api/check":
+                        result = app.workspace_check()
                     elif path == "/api/key":
                         value, kind = data.get("key", ""), data.get("kind", "openrouter")
                         if kind not in KEY_ATTRIBUTES or not valid_key(value):
@@ -3169,28 +3443,33 @@ class StudioHandler(BaseHTTPRequestHandler):
                 root = app.root(match[1])
                 # The Studio's own research or script worker holds the project lock for hours but never
                 # writes exports; published recordings are then read without the shared lock.
-                with podcast_zip(root, locked=not app.own_text_job(root)) as (archive, filename):
+                with podcast_zip(root, locked=not app.text_job_holds(root)) as (archive, filename):
                     self.send_file(archive, "application/zip", filename, allow_ranges=False)
                 return
             elif (match := re.fullmatch(r"/download/([^/]+)/file/(.*)", path)):
                 root = app.root(match[1])
-                with project_lock(root, shared=True) if not app.own_text_job(root) else nullcontext():
+                # The lock covers choosing and opening the recording, not sending it: a paused download would otherwise
+                # keep the project busy for as long as the browser likes.
+                with project_lock(root, shared=True) if not app.text_job_holds(root) else nullcontext():
                     recording = next((r for r in podcast_download(root, selected_path=match[2]).recordings if r.relative == match[2]), None)
                     if recording is None:
                         raise AppError(t("server.download.missing"), code="missing_audio")
-                    self.send_file(recording.path, "audio/mpeg", recording.filename)
+                    opened = recording.path.open("rb")
+                with opened:
+                    self.send_stream(opened, "audio/mpeg", recording.filename)
                 return
             elif (match := re.fullmatch(r"/download/([^/]+)/kit/([^/]+)", path)):
                 # One text file of the podcast's kit, the transcript above all, without the MP3s of the ZIP: only the
                 # files the ZIP carries and only while the kit covers the published episodes, as the ZIP has it.
                 root = app.root(match[1])
-                with project_lock(root, shared=True) if not app.own_text_job(root) else nullcontext():
+                with project_lock(root, shared=True) if not app.text_job_holds(root) else nullcontext():
                     if match[2] not in PODCAST_FILES or saved_podcast_kit(root) is None:
                         raise AppError(t("server.kit.missing"), code="missing_kit")
                     source = inside(root, f"{PODCAST_FOLDER}/{match[2]}")
                     kind = "text/markdown" if source.suffix == ".md" else "text/plain"
-                    self.send_file(source, f"{kind}; charset=utf-8",
-                                   f"{name_part(load_project(root).topic, 44)} - {match[2]}")
+                    name, opened = f"{name_part(load_project(root).topic, 44)} - {match[2]}", source.open("rb")
+                with opened:
+                    self.send_stream(opened, f"{kind}; charset=utf-8", name)
                 return
             elif (match := re.fullmatch(r"/samples/(de-DE|en-US)/([a-z_]+)", path)):
                 if match[2] not in {v.lower() for v in VOICES}:
@@ -3215,12 +3494,22 @@ class StudioHandler(BaseHTTPRequestHandler):
             self.send_data(200, json.dumps(result, ensure_ascii=False).encode("utf-8"))
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return  # A cancelled download still exits its context and cleans up.
-        except (AppError, ValueError, KeyError, TypeError, OSError) as exc:
+        except Exception as exc:  # noqa: BLE001  (every request gets an answer, and only one)
+            self.failed(app, exc)
+
+    def failed(self, app, exc):
+        """Answer a request that raised: a refusal, or for the unexpected a plain error."""
+        if self.answering:
+            # The answer is under way, for a download perhaps half of it: a refusal would land inside the file.
+            logger("studio").warning("Antwort auf %s abgebrochen: %s", urlsplit(self.path).path, type(exc).__name__,
+                                     exc_info=None if isinstance(exc, TimeoutError) else exc)
+            self.close_connection = True
+        elif isinstance(exc, (AppError, ValueError, KeyError, TypeError, OSError)):
             if not isinstance(exc, AppError):
                 # Request bodies and paths stay out of the log; the traceback names the failing code.
                 logger("studio").warning("Anfrage %s abgewiesen: %s", urlsplit(self.path).path, type(exc).__name__, exc_info=exc)
             self.refuse(app, exc)
-        except Exception as exc:  # noqa: BLE001  (every request gets an answer)
+        else:
             # Review 2026-11-14: a stop whose worker outlived taskkill's ten seconds raised TimeoutExpired, and the page
             # saw only a dropped connection.
             logger("studio").error("Anfrage %s fehlgeschlagen: %s", urlsplit(self.path).path, type(exc).__name__, exc_info=exc)
@@ -3237,7 +3526,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             message = message.replace(key, t("server.key_hidden"))
         message = paths_only(message) or message
         self.drain()
-        status = status or {"forbidden": 403, "not_found": 404, "job_changed": 409}.get(code, 400)
+        status = status or {"forbidden": 403, "not_found": 404, "job_changed": 409, "revision_running": 409}.get(code, 400)
         self.send_data(status, json.dumps({"error": message, "code": code, "message_language": language},
                                           ensure_ascii=False).encode("utf-8"))
 
@@ -3245,18 +3534,26 @@ class StudioHandler(BaseHTTPRequestHandler):
         self.send_file(path, "audio/mpeg")
 
     def send_file(self, path, kind, filename=None, *, allow_ranges=True):
-        size = path.stat().st_size
+        with path.open("rb") as source:
+            self.send_stream(source, kind, filename, allow_ranges=allow_ranges)
+
+    def send_stream(self, source, kind, filename=None, *, allow_ranges=True):
+        """Send an open file, or the part of it a Range header asks for."""
+        size = os.fstat(source.fileno()).st_size
         start, end, status = 0, size - 1, 200
         headers = {"Accept-Ranges": "bytes" if allow_ranges else "none"}
         if filename:
             headers["Content-Disposition"] = disposition(filename)
         requested = self.headers.get("Range") if allow_ranges else None
         if requested:
-            match = re.fullmatch(r"bytes=(\d+)-(\d*)", requested)
-            if not match or int(match[1]) >= size:
+            match = re.fullmatch(r"bytes=(\d*)-(\d*)", requested)
+            # "bytes=-N" asks for the last N bytes, where some players look for an MP3's tags.
+            last = int(match[2]) if match and not match[1] and match[2] else 0
+            if not match or (int(match[1]) >= size if match[1] else not last or not size):
                 self.send_data(416, b"", extra={"Content-Range": f"bytes */{size}"})
                 return
-            start, end = int(match[1]), min(int(match[2]) if match[2] else end, end)
+            start, end = (max(0, size - last), end) if not match[1] else (
+                int(match[1]), min(int(match[2]) if match[2] else end, end))
             if end < start:
                 self.send_data(416, b"")
                 return
@@ -3267,15 +3564,16 @@ class StudioHandler(BaseHTTPRequestHandler):
                            "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", **headers}.items():
             self.send_header(key, value)
         self.end_headers()
-        with path.open("rb") as source:
-            source.seek(start)
-            remaining = end - start + 1
-            while remaining:
-                chunk = source.read(min(65536, remaining))
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                remaining -= len(chunk)
+        if filename:
+            self.connection.settimeout(STALLED_DOWNLOAD_SECONDS)
+        source.seek(start)
+        remaining = end - start + 1
+        while remaining:
+            chunk = source.read(min(65536, remaining))
+            if not chunk:
+                break
+            self.wfile.write(chunk)
+            remaining -= len(chunk)
 
     def ui_language(self):
         """The interface language this request is answered in (D-152)."""
@@ -3293,12 +3591,31 @@ class StudioHandler(BaseHTTPRequestHandler):
 def make_server(workspace, port=8765, *, lan=False, vault=None):
     """``lan`` listens on every interface, so devices in the home network reach the Studio (client_scope). ``vault``
     keeps the keys across restarts (key_store.Vault, D-167); only ``serve`` passes one."""
-    server = ThreadingHTTPServer(("0.0.0.0" if lan else "127.0.0.1", port), StudioHandler)
+    server = StudioServer(("0.0.0.0" if lan else "127.0.0.1", port), StudioHandler)
     server.studio = Studio(Path(workspace), vault=vault)
     server.studio.load_stored_keys()
     server.studio.lan, server.studio.port = lan, server.server_port
-    server.daemon_threads = True
     return server
+
+
+def port_in_use(port, detail="another program"):
+    return AppError(f"Port {port} is already in use by {detail}. Close it, or start this Studio on another port, for "
+                    f"example with --port {port + 1}.", code="port_in_use", status="blocked")
+
+
+def bound_server(workspace, port, **options):
+    """make_server once the port is free. The one this server replaces may need a moment to give it back (relaunch);
+    a port that stays taken is said plainly instead of ending in a traceback."""
+    deadline = time.monotonic() + PORT_WAIT_SECONDS
+    while True:
+        try:
+            return make_server(workspace, port, **options)
+        except OSError as exc:
+            if exc.errno not in {errno.EADDRINUSE, errno.EACCES}:
+                raise
+            if time.monotonic() >= deadline:
+                raise port_in_use(port) from exc
+            time.sleep(0.25)
 
 
 def serve(workspace, port=8765, open_browser=True, *, lan=False):
@@ -3316,11 +3633,16 @@ def serve(workspace, port=8765, open_browser=True, *, lan=False):
                 webbrowser.open(url)
             print(f"Podcast Studio is already running: {url}", flush=True)
             return
+        if isinstance(existing, dict) and existing.get("app") == "podcast-studio":
+            # Until 2026-12-23 a Studio of another folder started beside it on Windows, said it runs, and its browser
+            # window showed the other one's projects.
+            raise port_in_use(port, f"the Podcast Studio of {existing.get('workspace')}")
     except (OSError, ValueError):
         pass
     with project_lock(Path(workspace) / ".studio"):
         configure_logging(Path(workspace) / ".studio/studio.log")
-        server = make_server(workspace, port, lan=lan, vault=Vault())
+        studio_text.remember_auto(workspace)
+        server = bound_server(workspace, port, lan=lan, vault=Vault())
         # Called from the scheduler once nothing runs; shutdown returns serve_forever below.
         server.studio.restart_hook = server.shutdown
         server.studio.start_scheduler()
@@ -3336,9 +3658,13 @@ def serve(workspace, port=8765, open_browser=True, *, lan=False):
         try:
             server.serve_forever()
         finally:
-            with server.studio.mutex:
-                app = server.studio
-                app.stop_all()
+            app = server.studio
+            with app.mutex:
+                app.stopping = True
+                try:
+                    app.stop_all()
+                except (AppError, OSError, ValueError):
+                    pass  # Logged there; the server closes in any case.
             server.server_close()
     if server.studio.restarting:
         # The port and the workspace lock are free again; the new server takes both.

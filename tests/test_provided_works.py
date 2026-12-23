@@ -7,6 +7,7 @@ from pathlib import Path
 from podcast_automate import provided_works
 from podcast_automate.errors import AppError
 from podcast_automate.research_models import SourceDocument, SourceSection, is_idea
+from podcast_automate.storage import write_json
 
 
 def epub(chapters, *, spine, encrypted=()):
@@ -59,6 +60,45 @@ class ProvidedWorksTests(unittest.TestCase):
             with self.subTest(citation=citation, raw=raw[:8]), self.assertRaises(AppError):
                 provided_works.add(self.root, raw, citation=citation)
 
+    def test_one_file_with_two_citations_is_two_works_and_a_stored_id_stays(self):
+        """Both rows had the file's checksum as their id, so the run took the second for one it had read already: a
+        corrected citation, or the second work of one scan, was never adopted (review 2026-12-23)."""
+        pdf = b"%PDF-1.4 two articles in one scan"
+        first = provided_works.add(self.root, pdf, citation="Weber: Ethik (1905)")
+        second = provided_works.add(self.root, pdf, citation="Weber: Ethik (1904/05)")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(provided_works.inventory(self.root), [first, second])
+        stored = "work_" + first["sha256"][:16]
+        write_json(self.root / provided_works.MANIFEST, [{**first, "id": stored}, {**second, "id": stored}])
+        self.assertEqual([row["id"] for row in provided_works.inventory(self.root)], [stored, second["id"]])
+
+    def test_works_uploaded_at_the_same_time_are_all_listed(self):
+        # Six uploads at once left one row: each wrote the list it had read before the others.
+        from concurrent.futures import ThreadPoolExecutor
+        provided_works.add(self.root, b"%PDF-1.4 the first", citation="The first (2000)")
+        with ThreadPoolExecutor(8) as pool:
+            rows = list(pool.map(lambda n: provided_works.add(self.root, b"%%PDF-1.4 %d" % n, citation=f"Work {n} (2001)"), range(16)))
+        self.assertEqual({row["id"] for row in provided_works.inventory(self.root)} - {row["id"] for row in rows},
+                         {provided_works.inventory(self.root)[0]["id"]})
+        self.assertEqual(len(provided_works.inventory(self.root)), 17)
+
+    def test_a_citation_is_dated_by_its_own_year(self):
+        for citation, year in {"Beck: Thüringen 1500 bis 1650. Weimar 1998": "1998", "Weber (1905). Die Ethik. Tübingen 1920": "1905",
+                               "Marx: Das Kapital. Berlin 1962, S. 1520–1550": "1962", "Orwell: 1984. London 1949": "1949",
+                               "Smith, J. (Weimar 1999a)": "1999", "Regesten, Hannover 1879–1884": "1879",
+                               "Doe 2004. https://example.org/2019/x, abgerufen am 3.5.2024": "2004", "Ohne Jahr": ""}.items():
+            with self.subTest(citation):
+                self.assertEqual(provided_works.cited_year(citation), year)
+
+    def test_a_text_file_is_taken_in_any_charset_an_editor_saves(self):
+        for case, raw in {"a character across byte 100,000": b"a" * 99_999 + "ü und mehr".encode(), "Windows-1252": "Löhne".encode("cp1252"),
+                          "UTF-16": "Löhne".encode("utf-16")}.items():
+            with self.subTest(case):
+                self.assertEqual(provided_works.file_kind(raw), ".txt")
+        for case, raw in {"an image": b"\x89PNG\r\n\x1a\n" + bytes(range(256)), "a Word file": b"PK\x03\x04" + bytes(200)}.items():
+            with self.subTest(case), self.assertRaises(AppError):
+                provided_works.file_kind(raw)
+
     def test_the_list_names_works_of_blocked_and_retried_questions_only(self):
         row = provided_works.add(self.root, b"Plain text of the paper.", citation="Merton: The Self-Fulfilling Prophecy (1948)")
         question = lambda id, status, **extra: {"id": id, "question": f"{id}?", "status": status, **extra}
@@ -83,7 +123,12 @@ class ProvidedWorksTests(unittest.TestCase):
         state = self.root / "runs/run_1/question_research/state.json"
         state.parent.mkdir(parents=True)
         refused = "https://publisher.example/paper"
-        receipt = {"candidates": [{"url": refused, "title": "The paper the question needs"}],
+        # A receipt written until 2026-12-23 holds the failures of the whole run; only the addresses its own search
+        # named belong to the question (914 rows listed where 37 were real).
+        receipt = {"candidates": [{"url": refused, "title": "The paper the question needs"},
+                                  *({"url": url, "title": url} for url in (
+                                      "https://springer.example/chapter", "https://gone.example/page",
+                                      "https://scan.example/book.pdf"))],
                    "retrieval_failures": [
                        {"source": refused, "reason": "Quellenabruf fehlgeschlagen (HTTP 403).", "code": "source_download_failed"},
                        {"source": "https://springer.example/chapter", "reason": "Quelle liefert eine Zugriffssperre statt Artikeltext.",
@@ -91,9 +136,12 @@ class ProvidedWorksTests(unittest.TestCase):
                        {"source": "https://gone.example/page", "reason": "Quellenabruf fehlgeschlagen (HTTP 404).",
                         "code": "source_download_failed"},
                        {"source": "https://scan.example/book.pdf", "reason": "PDF enthält zu wenig lesbaren Text.",
-                        "code": "source_unreadable"}]}
+                        "code": "source_unreadable"},
+                       {"source": "https://of-another-question.example/x", "reason": "Quellenabruf fehlgeschlagen (HTTP 403).",
+                        "code": "source_download_failed"}]}
         save_value(state, {"tasks": {"open": {"search_receipts": [receipt]}, "done": {"search_receipts": [
-            {"retrieval_failures": [{"source": "https://other.example/x", "reason": "Quellenabruf fehlgeschlagen (HTTP 403).",
+            {"candidates": [{"url": "https://other.example/x", "title": "Other"}],
+             "retrieval_failures": [{"source": "https://other.example/x", "reason": "Quellenabruf fehlgeschlagen (HTTP 403).",
                                      "code": "source_download_failed"}]}]}}})
         ledger = {"questions": [{"id": "open", "question": "Open?", "status": "blocked", "outcome": "search_block"},
                                 {"id": "done", "question": "Done?", "status": "verified"}]}
@@ -124,6 +172,9 @@ class ProvidedWorksTests(unittest.TestCase):
         self.assertEqual((kind, suffix, metadata["title"], metadata["authors"]), ("text", ".epub", "Debt", ["David Graeber"]))
         text = " ".join(section.text for section in sections)
         self.assertLess(text.index("The first chapter."), text.index("The second chapter about debts."))
+        # Some programs write an extra field between the name and the value of the first entry; still an EPUB.
+        extra = book[:28] + b"\x04\x00" + book[30:38] + b"\xfe\xca\x00\x00" + book[38:]
+        self.assertEqual(provided_works.file_kind(extra), ".epub")
         # Obfuscated fonts are common and harmless; encrypted chapters are copy protection.
         fonts = epub({"ch1.xhtml": f"<p>Readable.{long * 3}</p>"}, spine=["ch1"], encrypted=["OEBPS/fonts/a.otf"])
         self.assertIn("Readable.", " ".join(s.text for s in extract(fonts, "", "fonts.epub", book=True)[3]))

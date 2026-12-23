@@ -6,6 +6,7 @@ keys are defined by ``question_scope.pending_task``.
 from __future__ import annotations
 
 import json
+import threading
 from contextlib import nullcontext
 
 from .editorial import TERMINOLOGY, TEACHING_SCOPE
@@ -258,7 +259,7 @@ def review_scope(memory, answer):
                          "source_adequacy": bool(changed or removed or scoped) or not memory.get("source_adequacy", True)}}
 
 
-def carry_earlier(verdict, memory, scope, passages):
+def carry_earlier(verdict, memory, scope, passages, findings=()):
     """Keep, in place, the earlier passing receipt of every point outside ``scope`` that this review now fails, and
     return the new objections as advisories. Before, every review of a reworked answer was a fresh one, and a point
     it had passed could fail the next round (the design rule: only unresolved earlier objections or new defects in
@@ -266,7 +267,11 @@ def carry_earlier(verdict, memory, scope, passages):
 
     A kept receipt names only passages supplied to this review. It may have assessed others then (another finding's,
     which the rework replaced), and support_errors refused such a receipt after the review was stored, on every
-    resume (2026-10-02)."""
+    resume (2026-10-02).
+
+    Whether a finding's tests are independent follows from this review's source assessments, not from its receipt: a
+    source now judged of unknown independence failed an unchanged, passed finding around the scope (review 2026-12-23).
+    Such a finding keeps its verdict and loses the claim of independent testing."""
     earlier = AnswerReview.model_validate(memory["review"])
     supplied = {section["reference"] for source in passages for section in source["sections"]}
     receipts = {row.finding_id: row.model_copy(update={"references": [r for r in row.references if r in supplied]})
@@ -287,6 +292,15 @@ def carry_earlier(verdict, memory, scope, passages):
         else:
             support.append(row)
     verdict.finding_support = support
+    unproven = {}
+    if findings:
+        support_errors(findings, verdict, passages, per_finding=unproven)
+    for number, row in enumerate(verdict.finding_support):
+        if (row.finding_id in unproven and row.finding_id not in allowed["finding_ids"] and not blocks(row)
+                and row.empirical_status == "independently_tested"):
+            advisory(" ".join(unproven[row.finding_id]))
+            verdict.finding_support[number] = row.model_copy(update={"empirical_status": "unknown",
+                                                                     "independent_evidence_refs": []})
     criteria = []
     for criterion in verdict.criteria:
         kept = verdicts.get(criterion.index)
@@ -400,6 +414,18 @@ def settled_search(extra, maximum):
         return extra
     return extra.model_copy(update={"candidates": admitted[:maximum], "limitations": limitations,
                                     "counterevidence": extra.counterevidence or "Nicht festgehalten."})
+
+
+def catalog_rows(index):
+    """The source list of a reader step and a web search, without the page lists of ``extraction_coverage``: a scanned
+    book put hundreds of page numbers into every step of every question (review 2026-12-23), and ``read_context`` gives
+    them beside the passages read from it. ``incomplete_text`` names a source whose text layer lacks pages."""
+    rows = source_catalog(index)
+    for row in rows:
+        coverage = row.pop("extraction_coverage", None) or {}
+        if coverage.get("truncated") or coverage.get("empty_pages") or coverage.get("suspected_image_pages"):
+            row["incomplete_text"] = True
+    return rows
 
 
 def read_context(reader, refs):
@@ -524,11 +550,15 @@ class TaskResearchMixin:
         The web search is the safety net for a reader that chose blocked or kept answering instead of
         searching: a task is not blocked for missing evidence while it still has a web attempt and the
         run a search round. Reading saved passages first keeps the cheap step ahead of the expensive one.
+
+        A change counts once it is done. Before (review 2026-12-23), it was counted first and saved with the search: a
+        stop inside that search (quota, a closed Studio) left the question blocked on the resume, its search never made.
         """
-        row["fallbacks"] += 1
-        if row["fallbacks"] > 2:
+        used = row["fallbacks"] + 1
+        if used > 2:
+            row["fallbacks"] = used
             return False
-        if row["fallbacks"] == 1:
+        if used == 1:
             candidates = [c["reference"] for result in row["catalog"] for c in result["candidates"]
                           if c["reference"] not in row["read_refs"]]
             if not candidates:
@@ -543,13 +573,16 @@ class TaskResearchMixin:
                 self.unlock(row)
                 row["feedback"] = ["The previous strategy made no progress. Additional candidate sections have now been read. "
                                    "Evaluate these passages against this question's fixed criteria; do not add new research goals."]
+                row["fallbacks"] = used
                 return True
         if row["web_attempts"] >= self.web_attempt_limit(row):
+            row["fallbacks"] = used
             return False
         # Exhausted saved passages are a reason to search externally, not to
         # keep rewriting the same answer or ask the user to click again.
         self.progress(f"Neue Originalquelle für diese Frage wird gesucht: {spec.question}")
         novel = self.web_search(spec, row, spec.queries)
+        row["fallbacks"] = used
         row["actions"].append({"action": "recovery_search_web", "reason": "Saved passages exhausted",
                                "new_evidence": novel, "read_sections": len(row["read_refs"])})
         if novel:
@@ -624,7 +657,7 @@ class TaskResearchMixin:
         unreviewed_criteria = sorted(set(range(len(spec.acceptance))) - {c.index for c in raw.criteria})
         verdict = scope_assessments(normalise_review(raw, spec, final=True), answer.findings, passages)
         notes, unreviewed = settle_receipts(verdict, answer.findings, passages)
-        advisories = carry_earlier(verdict, memory, scope, passages) if scope else []
+        advisories = carry_earlier(verdict, memory, scope, passages, answer.findings) if scope else []
         points, limitations = review_points(verdict, spec, answer.findings, passages)
         blocking = [message for _, _, message in points]
         limitations += notes + advisories
@@ -787,7 +820,7 @@ class TaskResearchMixin:
             remaining = source_limit - len(attempted)
         maximum = min(4, remaining)
         prompt = (instructions("question_search", maximum=maximum) + " " + instructions("open_archives") + "\n" +
-            json.dumps({"task": spec.model_dump(), "queries": queries, "known_sources": source_catalog(self.index),
+            json.dumps({"task": spec.model_dump(), "queries": queries, "known_sources": catalog_rows(self.index),
                         "read_refs": row["read_refs"], "feedback": row["feedback"], "failures": self.index.failures,
                         # Not for an explain task: its primary works may be old (Ontologies, 2026-10-01: the search
                         # for the 2014 W3C standards reported "recency filter cannot be met").
@@ -843,48 +876,74 @@ class TaskResearchMixin:
         def known_addresses(index):
             return {canonical_url(url) for s in index.sources for url in (s.url, s.final_url) if url}
         known = known_addresses(restored)
-        for candidate in extra.candidates:
-            if source_identity(candidate.url) in {source_identity(url) for url in result["processed"]}:
-                continue
-            address = source_identity(candidate.url)
-            # The reservation stays under the lock: two tasks never fetch one address.
-            if address not in known and not reserve_source(self.folder, receipt, result, self.attempts, address,
-                                                           source_limit):
-                continue
-            try:
-                address = canonical_url(candidate.url)
+        # The addresses this search loads now, with the event that ends it, and those another question's search is
+        # loading meanwhile, with theirs.
+        loaded, own_addresses, awaited = threading.Event(), [], {}
+        try:
+            for candidate in extra.candidates:
+                if source_identity(candidate.url) in {source_identity(url) for url in result["processed"]}:
+                    continue
+                address = source_identity(candidate.url)
+                # The reservation stays under the lock: two tasks never fetch one address.
                 if address not in known:
-                    with nullcontext() if whole else self.unguarded():
-                        doc, _ = import_source(candidate, self.root, self.work.name,
-                                               **({"library": self.library} if self.library else {}))
-                    if not whole and self.state["index_hash"] != merged:
-                        # Another task's search set a new index meanwhile: build on it, so none of its sources is lost.
-                        restored, merged = self.merged_index(added, failed), self.state["index_hash"]
-                        known |= known_addresses(restored)
-                    if doc.text_hash not in {s.text_hash for s in restored.sources} or any(
-                            s.text_hash == doc.text_hash and not s.url for s in restored.sources):
-                        restored.sources.append(doc)
-                        added.append(doc)
-                    else:
-                        failure = {"source": candidate.url, "reason": "Identischer Quellentext bereits eingelesen.",
-                                   "code": "duplicate_source"}
-                        restored.failures.append(failure)
-                        failed.append(failure)
-                    known.add(address)
-                    if doc.final_url:
-                        known.add(canonical_url(doc.final_url))
-            except (AppError, OSError, ValueError) as exc:
-                failure = import_failure(candidate.url, exc)
-                restored.failures.append(failure)
-                failed.append(failure)
-            processed = [*result["processed"], candidate.url]
-            result = (self.receipt_value({**result, "processed": processed}, restored) if whole else
-                      {**result, "processed": processed, "base": self.state["index_hash"],
-                       "added": [d.model_dump(mode="json") for d in added], "failures": failed})
-            save_value(receipt, result)
-        if not whole and self.state["index_hash"] != merged:
-            restored = self.merged_index(added, failed)
-        self.set_index(restored)
+                    if self.fetching.get(address, loaded) is not loaded:
+                        awaited[address] = self.fetching[address]
+                        continue
+                    if not reserve_source(self.folder, receipt, result, self.attempts, address, source_limit):
+                        continue
+                    self.fetching[address] = loaded
+                    own_addresses.append(address)
+                try:
+                    address = canonical_url(candidate.url)
+                    if address not in known:
+                        with nullcontext() if whole else self.unguarded():
+                            doc, _ = import_source(candidate, self.root, self.work.name,
+                                                   **({"library": self.library} if self.library else {}))
+                        if not whole and self.state["index_hash"] != merged:
+                            # Another task's search set a new index meanwhile: build on it, so none of its sources is lost.
+                            restored, merged = self.merged_index(added, failed), self.state["index_hash"]
+                            known |= known_addresses(restored)
+                        if doc.text_hash not in {s.text_hash for s in restored.sources} or any(
+                                s.text_hash == doc.text_hash and not s.url for s in restored.sources):
+                            restored.sources.append(doc)
+                            added.append(doc)
+                        else:
+                            failure = {"source": candidate.url, "reason": "Identischer Quellentext bereits eingelesen.",
+                                       "code": "duplicate_source"}
+                            restored.failures.append(failure)
+                            failed.append(failure)
+                        known.add(address)
+                        if doc.final_url:
+                            known.add(canonical_url(doc.final_url))
+                except (AppError, OSError, ValueError) as exc:
+                    failure = import_failure(candidate.url, exc)
+                    restored.failures.append(failure)
+                    failed.append(failure)
+                processed = [*result["processed"], candidate.url]
+                result = (self.receipt_value({**result, "processed": processed}, restored) if whole else
+                          {**result, "processed": processed, "base": self.state["index_hash"],
+                           "added": [d.model_dump(mode="json") for d in added], "failures": failed})
+                save_value(receipt, result)
+            if not whole and self.state["index_hash"] != merged:
+                restored = self.merged_index(added, failed)
+            if whole or added or failed:
+                self.set_index(restored)
+        finally:
+            for address in own_addresses:
+                self.fetching.pop(address, None)
+            loaded.set()
+        if awaited:
+            # A source another question is loading right now is an answer to this search as well. Before (review
+            # 2026-12-23), it was skipped, and the question counted a search without evidence and could block while its
+            # source arrived. Awaited only after this search's own addresses are free, so two searches never wait for
+            # each other.
+            with self.unguarded():
+                for event in awaited.values():
+                    event.wait()
+        # The failures of the addresses this search named, also where another question's search had failed on one before.
+        # Until 2026-12-23 every receipt repeated the failures of the whole run, so the refused sources named works
+        # beside questions that never asked for them (provided_works.refused_sources reads both forms).
+        named = {source_identity(c.url) for c in extra.candidates}
         row.setdefault("search_receipts", []).append({"lane": "web", "task_id": spec.id,
             "requested_queries": queries, **extra.model_dump(exclude={"executed_queries"}),
             "model_reported_queries": extra.executed_queries,
@@ -892,7 +951,7 @@ class TaskResearchMixin:
                 if (folder / "search_metadata.json").exists() else [],
             "query_provenance": "Tool trace when available; model-reported queries are separately identified.",
             "downloads": str(receipt.relative_to(self.work)),
-            "retrieval_failures": restored.failures})
+            "retrieval_failures": [f for f in self.index.failures if source_identity(f["source"]) in named]})
         row["web_attempts"] += 1
         discovery = ResearchDiscovery.model_validate(self.state["discovery"])
         urls = {c.url for c in discovery.candidates}
@@ -903,8 +962,10 @@ class TaskResearchMixin:
                          if c["reference"] not in row["read_refs"]))[:8]
         novel = self.read(row, [ReaderWindow(reference=r, before=1, after=1) for r in candidates]) if candidates else 0
         row["feedback"] = extra.limitations
-        # Only this search's own documents are its progress, not those another task's search added meanwhile.
-        own = restored.sources if whole else added
+        # Only the documents of the addresses this search named are its progress, not everything another task's search
+        # added meanwhile.
+        own = restored.sources if whole else [*added, *(s for s in self.index.sources if awaited.keys() & {
+            source_identity(url) for url in (s.url, s.final_url) if url})]
         return bool(novel or ({s.text_hash for s in own} - before))
 
     def plan_order(self, task_ids):
@@ -978,7 +1039,7 @@ class TaskResearchMixin:
                     "prerequisite_answers": prerequisites,
                     "allowed_actions": self.allowed_actions(row),
                     "answer_lock": row.get("lock") if row.get("answer_locked") else None,
-                    "source_catalog": source_catalog(self.index),
+                    "source_catalog": catalog_rows(self.index),
                     "candidates": open_candidates(row["catalog"], row["read_refs"]),
                     "sources": read_context(self.reader, visible_refs(self.reader, row)), "read_refs": row["read_refs"],
                     "deferred": row.get("deferred", []), "feedback": row["feedback"],

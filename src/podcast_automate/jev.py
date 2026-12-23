@@ -224,18 +224,35 @@ def load_scores(cache):
     """What ``cache`` holds: the answers ``{(reference, gap): probability}``, the pairs OpenRouter refused
     (``SectionRefused``), which are not asked again either, and the requests and money of every line. A refusal counts
     only beside an answer of the same scan (a refusal of every request is no section's), and a pair answered after a
-    refusal is answered. Lines written before a line kept its cost count no money."""
+    refusal is answered. Lines written before a line kept its cost count no money. A line a hard stop cut off is left
+    out, and its one request is asked again (2026-12-23 review: it stopped every resume of the run)."""
     scores, refused, requests, cost = {}, set(), 0, 0.0
     if cache.exists():
-        for line in cache.read_text(encoding="utf-8").splitlines():
-            if line.strip():
+        for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
                 row = json.loads(line)
-                for gap, probability in row["gaps"].items():
-                    scores[(row["reference"], gap)] = probability
-                refused.update((row["reference"], gap) for gap in row.get("refused", ()))
-                requests += 1
-                cost += number(row.get("cost"))
+                gaps, reference = dict(row["gaps"]), row["reference"]
+            except (ValueError, KeyError, TypeError):
+                continue
+            for gap, probability in gaps.items():
+                scores[(reference, gap)] = probability
+            refused.update((reference, gap) for gap in row.get("refused", ()))
+            requests += 1
+            cost += number(row.get("cost"))
     return scores, (refused - scores.keys()) if scores else set(), requests, cost
+
+
+def known_answers(caches, source_ids):
+    """What earlier scans of the same research answered or refused (``load_scores`` of each of ``caches``) about the
+    sources in ``source_ids``, those of the research itself: a supplement's source may read otherwise in another run.
+    A question and a section are the same in every run of one research, so an answer is one for all of them (2026-12-23
+    review: 73 scans had paid 43.4 USD for the answers of 4)."""
+    scores, refused = {}, set()
+    for cache in caches:
+        answered, left_out, _, _ = load_scores(cache)
+        scores.update({key: value for key, value in answered.items() if key[0].split("#")[0] in source_ids})
+        refused.update(key for key in left_out if key[0].split("#")[0] in source_ids)
+    return scores, refused - scores.keys()
 
 
 def warm_up_order(pending):
@@ -251,13 +268,14 @@ def warm_up_order(pending):
     return order
 
 
-def scan(client, index, gaps, cache, *, progress=None, gap_terms=None):
+def scan(client, index, gaps, cache, *, progress=None, gap_terms=None, known=None):
     """Jev's probability for the gaps in ``gaps`` (id -> text) on the candidate sections of ``index``, each section
     asked about the gaps ``asked_pairs`` gives it.
 
     Returns ``({gap_id: [(reference, title, probability, preview)]}, summary)``, sections at or above the threshold
     by falling probability. Answers already in ``cache`` are not asked again; only asked pairs are proposed, so a
-    resumed scan proposes what a fresh one would.
+    resumed scan proposes what a fresh one would. ``known`` are the answers other scans of this research hold
+    (known_answers): they are not asked again, cost this scan nothing and are not copied into its cache.
 
     A section whose text OpenRouter's moderation or a guardrail refuses is left out with its reason in ``cache`` and
     counted as ``refused_sections`` (D-211): Jev only proposes sections to read, and the word search still covers it,
@@ -267,11 +285,17 @@ def scan(client, index, gaps, cache, *, progress=None, gap_terms=None):
 
     The summary counts the whole cache: ``requests`` and ``cost_usd`` are those of every request the scan made, also
     before a stop and its resume, ``new_requests`` those of this call (2026-11-14: a resumed scan counted only the
-    requests after the resume, and the money before the stop never reached the run's spending)."""
+    requests after the resume, and the money before the stop never reached the run's spending); ``reused_answers`` are
+    the asked pairs ``known`` answered."""
     client.require_key()
     sections = candidate_sections(index)
     asked = asked_pairs(index, sections, gaps, gap_terms)
-    scores, refused, _, _ = load_scores(cache)
+    own, refused, _, _ = load_scores(cache)
+    elsewhere, refused_elsewhere = known or ({}, set())
+    scores = {**elsewhere, **own}
+    refused = (refused | refused_elsewhere) - scores.keys()
+    # Whether this scan itself had an answer: until then a refusal may be a setting of today's account.
+    answered = bool(own)
     pending = []
     for reference, title, text in sections:
         open_gaps = [gid for gid in asked.get(reference, ()) if (reference, gid) not in scores
@@ -280,6 +304,10 @@ def scan(client, index, gaps, cache, *, progress=None, gap_terms=None):
             pending.append((reference, title, text, open_gaps[start:start + QUESTIONS_PER_REQUEST]))
     lock, done = threading.Lock(), [0]
     cache.parent.mkdir(parents=True, exist_ok=True)
+    if pending and cache.exists() and cache.read_bytes()[-1:] not in (b"", b"\n"):
+        # A line cut off by a hard stop ends here, so the next one does not join it.
+        with cache.open("a", encoding="utf-8") as sink:
+            sink.write("\n")
 
     def request(item):
         """One request's cache line; a refused one names its gaps under ``refused``."""
@@ -307,7 +335,7 @@ def scan(client, index, gaps, cache, *, progress=None, gap_terms=None):
                 progress(done[0], len(pending))
 
     remaining = list(range(len(pending)))
-    if pending and not scores:
+    if pending and not answered:
         # No request of this scan has been answered yet: one at a time until one is.
         held = []
         for position in warm_up_order(pending):
@@ -315,11 +343,12 @@ def scan(client, index, gaps, cache, *, progress=None, gap_terms=None):
             row = request(pending[position])
             if "refused" not in row:
                 record(row)
+                answered = True
                 break
             held.append(row)
             if len(held) >= REFUSALS_WITHOUT_ANSWER:
                 break
-        if not scores and held:
+        if not answered and held:
             reason = held[-1]["reason"]
             raise AppError(f"OpenRouter hat {len(held)} Anfragen der Jev-Lückenprobe abgewiesen, ohne eine zu beantworten: "
                            f"{reason}. Die Einstellung bei OpenRouter prüfen oder die Jev-Lückenprobe ausschalten.",
@@ -334,7 +363,8 @@ def scan(client, index, gaps, cache, *, progress=None, gap_terms=None):
         with ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="jev") as pool:
             for _ in pool.map(ask, remaining):
                 pass
-    _, refused, requests, cost = load_scores(cache)
+    _, _, requests, cost = load_scores(cache)
+    refused -= scores.keys()
     titles = {reference: (title, text) for reference, title, text in sections}
     wanted = {(reference, gid) for reference, gap_ids in asked.items() for gid in gap_ids}
     found = {gid: sorted(((ref, titles[ref][0], p, titles[ref][1][:400]) for (ref, g), p in scores.items()
@@ -343,6 +373,8 @@ def scan(client, index, gaps, cache, *, progress=None, gap_terms=None):
     summary = {"model": JEV_MODEL, "version": JEV_PROBE_VERSION, "threshold": THRESHOLD, "sections": len(sections),
                "asked_pairs": len(wanted), "max_requests": MAX_REQUESTS, "requests": requests,
                "new_requests": done[0],
+               **({"reused_answers": len({pair for pair in wanted if pair in elsewhere and pair not in own})}
+                  if elsewhere else {}),
                "refused_sections": len({reference for reference, gid in refused if (reference, gid) in wanted}),
                "cost_usd": round(cost, 6)}
     return found, summary

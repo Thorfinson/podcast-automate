@@ -95,7 +95,13 @@ def score(case, response=None):
             errors = validate_claim_checks(review, extra, findings)
         else:
             review = SourceReview.model_validate(raw)
-            errors = support_errors(findings, review, context)
+            limitations = []
+            errors = support_errors(findings, review, context, limitations=limitations)
+            # A partly supported finding passes, but only together with the clause its sources do not cover: that clause
+            # is what the dossier and the script are told (corpus v2).
+            recorded = [clause for row in limitations for clause in row.get("clauses", [])]
+            if case.get("verdict") == "partially_supported" and case["unsupported"] not in recorded:
+                errors.append("The clause the source does not support was not recorded with the finding.")
             if case["scenario"] == "synthesis":
                 validate_synthesis(extra, context)
             if case["scenario"] == "objection":

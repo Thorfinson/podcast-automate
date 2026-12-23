@@ -1075,6 +1075,19 @@ class GermanGoldenTests(unittest.TestCase):
         dossier, discovery, index, context = dossier_inputs()
         self.assertEqual(render_dossier(dossier, discovery, index, context, "run_x", language="de-DE"), GOLDEN["dossier"])
 
+    def test_a_briefing_names_the_clauses_the_sources_do_not_cover_under_their_finding(self):
+        """Review 2026-12-23: a partly supported finding read like a supported one. A dossier from before the field, or
+        one without such clauses, reads as it did (GOLDEN above)."""
+        from podcast_automate.research import render_dossier
+        dossier, discovery, index, context = dossier_inputs()
+        first = dossier.findings[0].id
+        marked = dossier.model_copy(update={"unsupported_clauses": {first: ["gilt für alle", "seit 1990"]}})
+        lines = render_dossier(marked, discovery, index, context, "run_x", language="de-DE").splitlines()
+        note = next(position for position, line in enumerate(lines) if "gilt für alle; seit 1990" in line)
+        headings = [line for line in lines[:note] if line.startswith("### ")]
+        self.assertTrue(headings[-1].startswith(f"### {first} "), headings)
+        self.assertEqual(sum("gilt für alle" in line for line in lines), 1)
+
     def test_published_script_files(self):
         fixture = fixtures.script_project(self)
         texts = published_files(fixture, fixture.root.resolve())

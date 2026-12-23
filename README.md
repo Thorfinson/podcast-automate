@@ -48,7 +48,8 @@ whole pipeline for a fraction of a series' cost.
 
 ## Quick start
 
-Get the code with `git clone https://github.com/Thorfinson/podcast-automate.git` (or download it), then in its folder:
+New here? The [user guide](docs/USER_GUIDE.md) leads from the installation to your first trial episode in five short
+sections, costs included. In brief: get the code with `git clone https://github.com/Thorfinson/podcast-automate.git` (or download it), then in its folder:
 
 | System | Setup | Start |
 | --- | --- | --- |
@@ -97,7 +98,7 @@ A full series is a big job. Measured with the same method on four real series
 
 Since the story agent writes the scripts (November 2026), a season needs about half the calls, and its research took
 2.3 hours instead of 33 to 35 (it started from the library of an earlier research, which cost another 174 USD for
-this season's share). But each episode's Claude Opus session costs about 20 USD, so a series costs about as much as
+this season's share). But each episode's Claude Opus session costs 20 to 25 USD, so a series costs about as much as
 before; it is done much sooner. Recording season 1 with ElevenLabs took about 267,000 credits, about 94 EUR at a 100 EUR top-up.
 
 - **On a subscription** there is no bill per call, but a series uses a lot of your plan's quota. A run pauses when the
@@ -135,10 +136,12 @@ before; it is done much sooner. Recording season 1 with ElevenLabs took about 26
 
 ## Docs
 
-Start with the [overview in ARCHITECTURE](docs/ARCHITECTURE.md#in-five-minutes) for the big picture.
+To use it, start with the [user guide](docs/USER_GUIDE.md); to work on it, with the
+[overview in ARCHITECTURE](docs/ARCHITECTURE.md#in-five-minutes). The other files explain one area each in full.
 
 | File | Content |
 | --- | --- |
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | Install, access, first trial, costs |
 | [docs/PRODUCT.md](docs/PRODUCT.md) | What it is for, capabilities, text and audio models, all `pla` commands, out of scope, roadmap |
 | [docs/STUDIO.md](docs/STUDIO.md) | The browser Studio step by step: hold cards, stopping and resuming, progress, downloads |
 | [docs/BUSINESS_LOGIC.md](docs/BUSINESS_LOGIC.md) | Cross-cutting rules: provider choice and quotas, budgets, approvals, resume, episode length |
@@ -161,11 +164,9 @@ Start with the [overview in ARCHITECTURE](docs/ARCHITECTURE.md#in-five-minutes) 
 
 Plans with open work: [MVP acceptance](docs/specs/2026-09-10-mvp-acceptance-plan.md) (the definition of done, and the
 main verification list with the rule for V-IDs); [review-loop decision gates](docs/specs/2026-10-04-review-loop-decision-gates-plan.md)
-and [overviews and evidence levels](docs/specs/2026-10-21-overviews-and-evidence-levels-plan.md), not built yet; and
-the built [narration](docs/specs/2026-10-23-narration-plan.md), [story agent](docs/specs/2026-10-27-story-agent-plan.md),
-[agent-only writer](docs/specs/2026-11-01-agent-only-writer-plan.md) and
-[Studio redesign](docs/specs/2026-11-01-studio-redesign-plan.md) plans, whose verification items are open. Finished
-plans and the quality audit of 19 September 2026 are in [docs/specs/](docs/specs/).
+and [overviews and evidence levels](docs/specs/2026-10-21-overviews-and-evidence-levels-plan.md), not built yet. All
+other plans in [docs/specs/](docs/specs/) are finished; four of them (narration, story agent, agent-only writer, Studio
+redesign) still list checks on real episodes and screens. The quality audit of 19 September 2026 is there too.
 
 ## Layout
 
@@ -173,7 +174,7 @@ plans and the quality audit of 19 September 2026 are in [docs/specs/](docs/specs
 | --- | --- |
 | `src/podcast_automate/` | The `pla` CLI, the pipeline, the Studio server and its browser UI (`web/`), all prompts (`prompts/`) |
 | `tests/` | Python and browser test suites; which to run when is in [AGENTS.md](AGENTS.md) |
-| `evals/` | Real-model regression checks, run by hand ([QUALITY](docs/QUALITY.md#evals)) |
+| `evals/` | Regression checks of the content rules, most with real models and run by hand ([QUALITY](docs/QUALITY.md#evals)) |
 | `examples/` | Example projects to copy into `projects/`: [geld-podcast](examples/geld-podcast/README.md), a German podcast on money with three hosts |
 | `scripts/` | Setup and maintenance scripts |
 | `docs/` | The documentation above; dated plans and specs in `docs/specs/`, the samples, screenshots and social preview in `docs/media/` |

@@ -44,8 +44,11 @@ def text_at(path):
 # Studio's mutex held. A key names what was derived and from where; a file counts as unchanged while its path, file
 # id, modification time (ns) and size are. The file id changes with every atomic replace (storage.write_json), also
 # within one tick of the clock. Callers treat a cached value as read-only.
+# The least recently used value goes first once the limit is reached. The overview reads every episode of every project
+# on each poll: with 256 values, first in first out, a workspace of about 126 recorded episodes (two values each)
+# missed on every one of them and each poll parsed every script again with the Studio's lock held (review 2026-12-23).
 _MEMO = {}
-_MEMO_LIMIT = 256
+_MEMO_LIMIT = 2048
 _MEMO_LOCK = threading.Lock()
 
 
@@ -64,8 +67,9 @@ def memo(key, paths, compute):
     signature = tuple(stamp(path) for path in paths)
     with _MEMO_LOCK:
         hit = _MEMO.get(key)
-    if hit is not None and hit[0] == signature:
-        return hit[1]
+        if hit is not None and hit[0] == signature:
+            _MEMO[key] = _MEMO.pop(key)  # The most recently used value stands last.
+            return hit[1]
     value = compute()
     with _MEMO_LOCK:
         _MEMO.pop(key, None)

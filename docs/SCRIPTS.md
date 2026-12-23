@@ -2,7 +2,7 @@
 title: Scripts
 doc_type: business-logic
 status: current
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-23
 covers:
   - src/podcast_automate/scripting.py
   - src/podcast_automate/script_pipeline.py
@@ -42,14 +42,14 @@ recordable; a run begun with them: [Runs begun before D-184](#runs-begun-before-
 
 ```powershell
 # First a complete research run, if there is none yet:
-.\.venv\Scripts\pla.exe research .\projects\windows-pilot
+.\.venv\Scripts\pla.exe research .\projects\energy-models
 
 # Write the first episode early for the reading review:
-.\.venv\Scripts\pla.exe script .\projects\windows-pilot --episode ep_001
+.\.venv\Scripts\pla.exe script .\projects\energy-models --episode ep_001
 
 # Progress, and resuming the same job:
-.\.venv\Scripts\pla.exe status .\projects\windows-pilot
-.\.venv\Scripts\pla.exe resume .\projects\windows-pilot
+.\.venv\Scripts\pla.exe status .\projects\energy-models
+.\.venv\Scripts\pla.exe resume .\projects\energy-models
 ```
 
 - Without `--episode`, the run plans and writes every episode of its new draft; their number follows from the content
@@ -100,11 +100,11 @@ explicitly switched to another provider.
 
 ```powershell
 # Fixed on Claude Code (Claude subscription, claude.ai sign-in):
-.\.venv\Scripts\pla.exe script .\projects\windows-pilot --episode ep_001 --backend claude_code
+.\.venv\Scripts\pla.exe script .\projects\energy-models --episode ep_001 --backend claude_code
 
 # Per call Claude while it has quota, otherwise Codex; pauses only when both are empty:
-.\.venv\Scripts\pla.exe script .\projects\windows-pilot --backend auto
-.\.venv\Scripts\pla.exe research .\projects\windows-pilot --backend auto
+.\.venv\Scripts\pla.exe script .\projects\energy-models --backend auto
+.\.venv\Scripts\pla.exe research .\projects\energy-models --backend auto
 
 # Quota of both subscriptions, without a model call:
 .\.venv\Scripts\pla.exe quota
@@ -126,10 +126,10 @@ generated separately ([Recording flow](AUDIO.md#recording-flow)).
 ```powershell
 # Replace provider/model-id with an OpenRouter model ID that supports JSON schemas.
 # --api-key without a value asks for the key hidden in the terminal.
-.\.venv\Scripts\pla.exe script .\projects\windows-pilot --episode ep_001 --backend openrouter --model "anbieter/modell-id" --api-key
+.\.venv\Scripts\pla.exe script .\projects\energy-models --episode ep_001 --backend openrouter --model "anbieter/modell-id" --api-key
 
 # Resume the same run: provider, model and token limit are reused.
-.\.venv\Scripts\pla.exe resume .\projects\windows-pilot --run-id "RUN_ID" --api-key
+.\.venv\Scripts\pla.exe resume .\projects\energy-models --run-id "RUN_ID" --api-key
 ```
 
 - The key serves the current process only and can also come from `OPENROUTER_API_KEY`. Key handling, and why a key
@@ -301,7 +301,9 @@ drafts 14 % longer without making them better.
   host names and roles, the series goal where the brief sets one, style notes, a third host), the outline entry, the
   series context (`editorial.episode_series_context`), the word budget ([Word budget](#word-budget)), the rule for
   opening and ending the review checks (`framing`, [Opening and ending](#opening-and-ending)), the story material, the
-  episode's findings with their limits, its research limits ([Research limits in the script](#research-limits-in-the-script)),
+  episode's findings with their limits and the parts of their statement no passage covers
+  ([Parts no source covers](#parts-no-source-covers)), its research limits
+  ([Research limits in the script](#research-limits-in-the-script)),
   the findings resting on one research group, which the review expects attributed once (`single_group_findings`), the
   source sections they cite, the checked orientation sheet ([Teaching stage](TEACHING.md#teaching-stage)), and the core
   findings no story item tells. Until 2026-11-01 only the review knew the research limits, the single-group findings
@@ -321,29 +323,69 @@ drafts 14 % longer without making them better.
   Grep; [Local files](SECURITY.md#local-files)). They and their `context.json` lie beside the agent's folder, in
   `story/<episode_id>.commands/`, and run with `python -P` in their own folder, so nothing the session writes into its
   own folder is imported or read as their context; the session calls them as `python ../<episode_id>.commands/check.py`
-  and so on (why: D-222). Until 14 November 2026 they lay in the session's folder, where its Write tool could change
-  them:
-  - `check.py`: the run's script checks on the draft (structure and finding references; the quotation limit over the
-    given passages where the run applies it, for an assembled dossier, and always over the corpus sections in
-    `sources_used.json`), echo lines (a turn that opens with only the other host's last words) and the word budget;
+  and so on (why: D-222), with this installation's own Python first on its `PATH` (`story_agent.session_environment`;
+  `python3` where that is its only name). Until 14 November 2026 they lay in the session's folder, where its Write tool
+  could change them:
+  - `check.py`: the run's script checks on the draft (structure and finding references; the quotation limit, one count
+    per source over the given passages, for an assembled dossier, and the corpus sections in `sources_used.json`),
+    echo lines (a turn that opens with only the other host's last words) and the word budget;
   - `critique.py`: an editor's verdict on tension, interest and storytelling with what keeps the draft from 10
-    (`prompts/story_critique.txt`), at most four times per session (`story_agent.CRITIQUES`). The editor hears the
-    script as the brief's audience, with the hosts by name and part (`story_agent.critique_input`, D-190). It also
-    gets the draft's length window (`words`, `minimum_words`, `target_words`) and the story material, and is told not
-    to ask for cuts below the floor and to ask only for what the script or the material holds; its 8-point form and its
-    lack of memory stay, since the user withdrew D-187 (`story_agent.CRITIQUE_VERSION`
-    `story_critique.v3-length-material`; why: D-225). Only an answer with scores, or a refusal, counts as one of the
-    four; a failed critique call uses none. The request goes to the run as a file and the run makes the call, so the
-    budget, the receipts and the provider choice apply;
+    (`prompts/story_critique.txt`), at most four times per session (`story_agent.CRITIQUES`,
+    [The critique loop](#the-critique-loop)). The editor hears the script as the brief's audience, with the hosts by
+    name and part (`story_agent.critique_input`, D-190). It also gets the draft's length window (`words`,
+    `minimum_words`, `target_words`) and the story material, and is told not to ask for cuts below the floor and to ask
+    only for what the script or the material holds; its 8-point form stays, since the user withdrew D-187
+    (`story_agent.CRITIQUE_VERSION` `story_critique.v3-length-material`; why: D-225). Only an answer with scores, or a
+    refusal, counts as one of the four; a failed critique call uses none. The request goes to the run as a file and the
+    run makes the call, so the budget, the receipts and the provider choice apply;
   - `search.py` and `read.py`: the project's own research corpus, every section of every source the research
     stored, so the agent finds the scenes a finding only names, and of every document of the research run's starting
     library the research did not take in (`story_agent.corpus_documents`, D-190). Geld verstehen S1's best case for
     ep_003 stood only there.
 
+The folder's `.ignore` lifts the project's own `.gitignore` for the session, which hid every file in it from Grep and
+Glob: until 23 December 2026 a search in `earlier/` found nothing.
+
 A session's draft stands on resume while its material and task are unchanged (`story_agent.SESSION_VERSION`
-`story_agent.v6-commands`; a draft accepted under `v5` still stands); a repeated session moves the earlier one's files
+`story_agent.v7-scoped`; a draft accepted under `v5` or `v6`, or a session cut off under them, still counts when its
+folder holds the same material: `story_agent.same_task`); a repeated session moves the earlier one's files
 to `attempts/NN/`. A repeated session on the same material starts from the cut session's `plan.md`, `draft.json`,
-`outline.json` and `sources_used.json`, so a session cut by a limit does not pay for its work twice (why: D-223).
+`outline.json`, `sources_used.json` and `best_draft.json`, so a session cut by a limit does not pay for its work twice
+(why: D-223).
+
+### Parts no source covers
+
+The research's own review notes which clauses of a finding its cited passages do not say. The script run reads them
+(`research_quality.partly_supported`), also for a research finished before 23 December 2026, from its saved receipts,
+and passes them on per finding as `not_covered_by_source` (why: D-271):
+
+- to the **agent**, with its findings: it leaves such a part out or says only what a passage itself says about it;
+- to the **script review** (`prompts/script_review_uncovered.txt`, only when one of the episode's findings has such a
+  part): a segment that tells it as the source's result is a `drift`, unless another supplied section says it. The
+  call's version tag gains `+uncovered`; a verdict saved before stands.
+
+In four finished runs 552 of 1,179 findings held such clauses, and neither the agent nor the review of the script was
+told. Published episodes are not changed by this; a revision of one gets them.
+
+### The critique loop
+
+Four independent critiques of one episode contradicted each other and asked again for what the round before had
+settled, and in 23 of 67 sessions the last draft was not the best-rated one. Since 23 December 2026 (why: D-272):
+
+- **A later critique knows the earlier ones.** It gets each earlier round's scores and points and the segments changed
+  since (`prompts/story_critique_followup.txt`, version tag `+earlier.v1`), and is told to go through its own points
+  first and never to ask for the opposite of one. Form, scales, the target of 8 and the number of rounds are the same.
+- **It ends when it stops helping.** After a round that rates the draft no higher than the best one before, the answer
+  says so and where the best-rated draft is (`standing`, `story_agent.critique_standing`); after two such rounds in a
+  row (`story_agent.CRITIQUE_PATIENCE`) `critique.py` answers no more. Measured on the 67 sessions with several
+  critiques, by the three scores added up: the final drafts had 21.25 on average; the best draft of a loop ended by the
+  first such round 21.33, by two in a row 21.66 (3.55 rounds), of all four rounds 21.75.
+- **The best-rated draft counts.** The run keeps every rated draft beside the session's folder
+  (`story/<episode_id>.commands/critiques.json`), and the agent finds the best one as `best_draft.json`. When the
+  session ends on a draft that is rated lower or fails the checks, the run takes the best-rated one that passes them
+  (`story_agent.accepted_draft`) and records it in `story/<episode_id>/accepted_draft.json`. A draft changed after its
+  last critique has no rating and is taken as it is. A revision has two critiques, so of these rules only this one
+  can change what it keeps.
 
 ### Opening and ending
 
@@ -415,23 +457,35 @@ and hashes. Show notes and companion kits list the cited sections' sources besid
 
 ### Calls and access
 
+- **Its folder only.** The file tools reach the session's own folder and no other, links and `..` included, and Bash
+  only the four commands (`story_agent.session_command`; rules, second lock and the check on a real session:
+  [Local files](SECURITY.md#local-files); why: D-270).
+- **Checked before anything is paid.** A script run that still has an episode to write asks at the start of planning
+  and of the teaching stage whether the agent can start (`ScriptRun.check_writer`, `story_agent.require_writer`):
+  `claude_missing`, `authentication_required` or `anthropic_key_required` stops it there (why: D-276). A run that only
+  plans asks too, since only the agent can write what it plans. Until 23 December 2026 a run on Codex or OpenRouter
+  paid for its outline, story material and orientation first.
 - The session counts as one call of the run (`calls/call_NNN`, title `StorySession`, with the usage, the turns and
   the cost the CLI reports); each critique is a call of its own. Per episode at least 3 calls in teaching, 2 in the
   story stage and 1 in review ([Budgets](BUSINESS_LOGIC.md#script-lower-bound-and-expected-calls)). The critiques
   and every other call follow the run's provider choice.
 - **On the Claude subscription** by default, whatever the run's text provider: the session needs the claude.ai
-  sign-in and stops with `authentication_required` without it (`story_agent.session_access`).
+  sign-in or a subscription token (`CLAUDE_CODE_OAUTH_TOKEN`) and stops with `authentication_required` without it
+  (`story_agent.session_access`).
 - **On your Anthropic API key** when the run's text provider is `claude_api` (why: D-184): the session is billed. It
   is reserved under the run's [money limit](BUSINESS_LOGIC.md#money-limit), capped at
-  `story_agent.SESSION_BUDGET_USD` = 40 USD (`--max-budget-usd`), and settled in `billing.json` with the cost the CLI
-  reports; without a key it stops with `anthropic_key_required`. Ep_007's session reported 12.39 USD.
+  `story_agent.SESSION_BUDGET_USD` = 40 USD or at what that limit has left if that is less (`--max-budget-usd`), does
+  not start when less is left than a session needs (`research.session_money`; why: D-251), and is settled in
+  `billing.json` with the cost the CLI reports; without a key it stops with `anthropic_key_required`. Ep_007's session
+  reported 12.39 USD. The budget projection prices each open episode's session apart from the other calls.
 
 ### Outputs of an agent episode
 
 Publishing writes `story_plan.md` (the agent's plan) beside the script; without a plan it skips the file and removes
 an old one. The quality report's episode entry gains
-`story_agent`: the critique scores in order, the corpus sections used, whether the agent set its own chapters, and the
-session's turns, duration and reported cost (`script_artifacts.story_report`). Its `teaching_review` reads
+`story_agent`: the critique scores in order, the corpus sections used, whether the agent set its own chapters, the
+session's turns, duration and reported cost and, where an earlier draft was taken, the critique that rated it
+(`draft_of_critique`; `script_artifacts.story_report`). Its `teaching_review` reads
 `not_applicable`.
 
 ### Reading before recording
@@ -451,7 +505,9 @@ Vivian (`host_b`).
   words (`script_checks.QUOTED_WORDS_PER_SOURCE`, `script_checks.quotation_errors`): words matching a section the
   episode received as a source in runs of at least six words (`script_checks.QUOTE_RUN`), ignoring case and
   punctuation. Shorter matches are common phrases; a translation is no verbatim quote. The corpus sections the agent
-  used count like the given passages.
+  used count like the given passages, in one count per source (`ScriptRun.script_errors`); until 23 December 2026 the
+  two were counted apart. A draft accepted before is held to the old count, and a repair is not refused for a source
+  the draft it repairs already quoted too long.
 - A script under 85 % of its planned duration or over 60 minutes at the run's speaking rate is refused (the rule in
   [Episode and series length](BUSINESS_LOGIC.md#episode-and-series-length)); the agent's own floor is higher
   ([Word budget](#word-budget)).
@@ -473,7 +529,7 @@ why: D-208). It also gets the measured `dialogue_shape` and the listenability ru
 
 - **Repairs only for what blocks.** Up to three repairs (`script_pipeline.MAX_REVIEW_REPAIRS`), each answering only
   the blocking issues (grounding, scope, structure) from the agent's material and its corpus sections
-  (`script_pipeline.story_repair`, `prompts/story_review_repair.txt`, `story_review_repair.v3-source-refs`). A repair
+  (`script_pipeline.story_repair`, `prompts/story_review_repair.txt`, `story_review_repair.v4-limits`). A repair
   may change only the segments the issues name and their neighbours (`narration.with_neighbours`,
   `narration.scope_errors`), or any segment when a blocking issue names none because it concerns the whole episode,
   such as its length. A segment outside that scope whose words a repair kept but whose `knowledge_refs` or
@@ -589,8 +645,9 @@ It runs in one of two ways:
 
 Rules for the verdict:
 
-- Each criterion is judged exactly once. Positive verdicts need verbatim segment evidence; a passed series overall
-  needs evidence from every episode.
+- Each criterion is judged exactly once. Positive verdicts need verbatim segment evidence (only the case of a quote's
+  first letter may differ, as in the [evidence review](#evidence-review)); a passed series overall needs evidence from
+  every episode. An answer with a wrong quote is asked again with that quote, its check and its segment named.
 - Every failed check names under `episode_ids` the episodes whose script must change (otherwise the answer is asked
   again) and says with `source_limit` whether only the research lacks the material.
 - No script correction can fix a source limit, so it does not block but is an advisory (`criterion`, `reason`,
@@ -711,7 +768,7 @@ episodes has no command-line option; the Studio starts it.
 
 ```powershell
 # Feedback: "Phrase more directly and cut repetition."
-.\.venv\Scripts\pla.exe script .\projects\windows-pilot --revise ep_001 --feedback "Direkter formulieren und Wiederholungen kürzen."
+.\.venv\Scripts\pla.exe script .\projects\energy-models --revise ep_001 --feedback "Direkter formulieren und Wiederholungen kürzen."
 ```
 
 A revision is a story agent session given the published episode and the feedback (why: D-184). In the Studio it is
@@ -728,7 +785,14 @@ A revision is a story agent session given the published episode and the feedback
   `revision.supplement_runs`) into its material, its review and the companion kit, so a scene told from a
   supplement's source survives the revision. Until 14 November 2026 the revision's corpus lacked them: Geld verstehen
   season 1 ep_002's revision lost Epley's Harvard scene. (why: D-229)
-  `TASK.md` adds the revision's steps (`data/story_agent_revision.md`): copy the published episode, change what the
+- A carried supplement counts by the brief its own run started with (`teaching_research.started_brief`), so a voice, a
+  host name or an audience changed since does not refuse it. A gap that run settled for the episode stays settled and
+  is not probed or researched again (`ScriptRun.settled_before`; why: D-274). Until 23 December 2026 any change of the
+  brief refused every revision of an episode with a supplement, and each revision paid for the settled gaps again.
+- **Another cast.** The published text is held to the hosts its own run had (`host_roles` in that run's inputs), the
+  new draft to today's, so the older episodes of a brief that gained or lost its third host can still be revised. The
+  session is told the published hosts (`revision.published_hosts`).
+- `TASK.md` adds the revision's steps (`data/story_agent_revision.md`): copy the published episode, change what the
   feedback asks and what the change touches, keep every other segment as it was, check the changed facts, and use at
   most two critiques (`story_agent.REVISION_CRITIQUES`) only where the telling changed.
 - **Its own length.** A revision keeps the length the episode was written for unless it is given another, 10 to 60
@@ -742,6 +806,10 @@ A revision is a story agent session given the published episode and the feedback
   hash, waits again for the reading review before audio, which no review replaces.
 - If the previous order itself is unsuitable, the research job changed or the plan is damaged, start a regular
   `script` run instead.
+
+**An older run never replaces a newer version.** Resuming a stopped run whose episode a run started later has
+published since stops with `newer_script_published` before any call (`scripting.refuse_older_version`; why: D-275).
+Revise the published episode instead.
 
 ## Runs begun before D-184
 
@@ -820,7 +888,10 @@ input hash and so leads to a new run.
 
 The files lie in the private project folder and are excluded from Git. `runs/<run_id>/` keeps inputs, model answers,
 the agent's folders, drafts and reviews for resuming; per-call records: [Run folder and
-manifest](ARCHITECTURE.md#run-folder-and-manifest). `research/series_outline.md` and `show_notes.md` use the fixed
+manifest](ARCHITECTURE.md#run-folder-and-manifest). A run started since 23 December 2026 names the research run's source
+index in its `inputs.json` by path and checksum (`sources_file`) instead of copying it, with the titles, authors and
+dates it corrected (`source_titles`); an older run keeps its copy, up to 112 MB, and `script_artifacts.run_sources` reads
+both (why: D-273). `research/series_outline.md` and `show_notes.md` use the fixed
 words of the project's language, German or English ([Languages](ARCHITECTURE.md#languages)).
 
 ### Rejected answers

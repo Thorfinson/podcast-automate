@@ -108,8 +108,11 @@ def budget_projection(work, manifest, limits, entries, *, series_review: bool, r
     expected_breakdown = {stage: math.ceil(count * factor) if stage in STAGE_CALLS else count
                           for stage, count in breakdown.items()}
     expected = sum(expected_breakdown.values())
-    # A run billed to the user's key also shows its money (D-146); every other projection stays as it was.
-    money = money_view(root, work, "script", limits, expected)
+    # A run billed to the user's key also shows its money (D-146); every other projection stays as it was. Each episode
+    # still to be written has one session of the story agent, which costs many times an ordinary call
+    # (cost_estimate.SESSION_USD) and is counted apart from them.
+    sessions = breakdown.get("story", 0) // STAGE_CALLS["story"]
+    money = money_view(root, work, "script", limits, expected - sessions, sessions)
     return {**({"cost": money} if money else {}), "used": used, "limit": limits.model_calls, "remaining": remaining,
             "minimum_remaining_calls": minimum, "breakdown": breakdown,
             "shortfall": max(0, minimum - remaining), "feasible": minimum <= remaining,

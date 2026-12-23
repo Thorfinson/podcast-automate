@@ -11,7 +11,7 @@ from .content_text import catalog_label, text as wording
 from .errors import AppError
 from .models import Contract, Identifier, NonEmpty
 from .research_models import ResearchDiscovery, ResearchDossier, SourceIndex, is_idea
-from .storage import digest
+from .storage import digest, read_text
 
 QUALITY_VERSION = "research_quality.v1"
 CRITERIA = {
@@ -287,6 +287,40 @@ def render_quality(report, *, language="de-DE"):
             heading = say("quality_residual_noted")
         lines += [f"## {heading}", "", *[f"- {objection}" for objection in report["residual_objections"]], ""]
     return "\n".join(lines)
+
+def partly_supported(dossier, work):
+    """Per finding id, the clauses the review of its answer found not covered by the cited passages; findings without
+    one are left out. The one place script and briefing read them from.
+
+    A dossier assembled since 2026-12-23 holds them itself. For a run finished earlier, whose dossier must not change
+    (script runs and supplements are bound to its hash), they come from the run folder ``work``: from the receipts of
+    ``complete_research/source_review.json``, else from the quality report, where clauses and reason are one text. A
+    missing or unreadable file yields nothing: this informs the script, it never stops it."""
+    known = {finding.id for finding in dossier.findings}
+    if dossier.unsupported_clauses:
+        return {fid: list(clauses) for fid, clauses in dossier.unsupported_clauses.items() if fid in known}
+
+    def saved(path):
+        try:
+            value = json.loads(read_text(path))
+        except (OSError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+    rows = {}
+    for receipt in saved(work / "complete_research" / "source_review.json").get("finding_support") or []:
+        clauses = [c for c in receipt.get("unsupported_clauses") or [] if isinstance(c, str) and c.strip()]
+        if clauses and receipt.get("finding_id") in known:
+            rows[receipt["finding_id"]] = clauses
+    if rows:
+        return rows
+    for question in saved(work / "research_quality_gate.json").get("review_limitations") or []:
+        for item in question.get("limitations") or []:
+            fid = f"{question.get('task_id')}__{item.get('finding_id')}"
+            if item.get("kind") == "partial_support" and fid in known:
+                text = str(item.get("text") or "").removeprefix(f"{item['finding_id']}: nicht vollständig gestützt: ")
+                rows[fid] = list(item.get("clauses") or ([text] if text.strip() else []))
+    return {fid: clauses for fid, clauses in rows.items() if clauses}
+
 
 def load_complete_research(work):
     folder = work / "complete_research"

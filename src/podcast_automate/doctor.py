@@ -18,8 +18,9 @@ from .subscriptions import describe_snapshot, quota_overview
 from .text_settings import catalog_age
 
 LOGIN_CHECKS = {"codex_login", "claude_login", "claude_api", "openrouter_text", "subscription_quota", "perplexity_search"}
-# Checks of which one usable text access suffices: a subscription login, Claude on the user's API key (D-145), or an
-# OpenRouter key, which researches with the Perplexity search (D-151).
+# Checks of which one usable text access suffices for research and planning: a subscription login, Claude on the user's
+# API key (D-145), or an OpenRouter key, which researches with the Perplexity search (D-151). Writing a script needs
+# Claude Code besides (story_writer_check), whatever the text provider is.
 TEXT_ACCESS = {"codex_login", "claude_login", "claude_api", "openrouter_text"}
 # The details written here are English like the rest of the CLI (D-156); a detail taken from a checked module's error
 # (the adapters, the quota lines of subscriptions) keeps that module's wording.
@@ -40,8 +41,20 @@ def subscription_checks(settings: RuntimeSettings) -> list[dict]:
             {"name": "subscription_quota", "ok": bool(overview["any_available"]), "detail": " | ".join(overview["lines"])}]
 
 
+def story_writer_check(checks) -> dict:
+    """Whether a script can be written: its story agent is a Claude Code session on the Claude subscription, or on the
+    Anthropic key of a claude_api run (D-184). Before (review 2026-12-23), an installation with Codex or OpenRouter alone
+    counted as ready, and its script run stopped after the paid research."""
+    ok = any(check["ok"] for check in checks if check["name"] in {"claude_login", "claude_api"})
+    return {"name": "story_writer", "ok": ok,
+            "detail": "Claude Code can write scripts" if ok else
+            "Scripts are written by Claude Code only: install it and run 'claude auth login' with a Claude subscription, "
+            "or set ANTHROPIC_API_KEY and use --backend claude_api. Research works without it."}
+
+
 def readiness(checks) -> bool:
-    """Everything technical must pass; of the text accesses, at least one must be usable."""
+    """Everything technical must pass, writing a script (story_writer) included; of the text accesses, at least one must
+    be usable."""
     return (all(check["ok"] for check in checks if check["name"] not in LOGIN_CHECKS) and
             any(check["ok"] for check in checks if check["name"] in TEXT_ACCESS))
 
@@ -88,6 +101,7 @@ def inspect(settings: RuntimeSettings, *, include_tts=True, anthropic_key=None, 
         checks.append({"name": "codex_login", "ok": False, "detail": str(exc)})
     checks.extend(subscription_checks(settings))
     checks.append(claude_api_check(settings, anthropic_key))
+    checks.append(story_writer_check(checks))
     # Informational: an OpenRouter key alone serves text without any subscription; research needs Perplexity too.
     routed = bool((openrouter_key or os.environ.get("OPENROUTER_API_KEY", "")).strip())
     checks.append({"name": "openrouter_text", "ok": routed,

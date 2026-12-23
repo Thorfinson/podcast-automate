@@ -80,10 +80,10 @@ class SpeechTests(unittest.TestCase):
                 self.assertNotIn(b"test-key", file.read_bytes())
 
     def test_bad_responses_and_interrupted_requests_never_enter_cache(self):
-        for reply in [response(b""), response(b"x"), response(b"\0\0"), response(b"{}", "application/json"),
-                      response(b'{"error":true} '), response(PCM, "audio/pcm;rate=16000")]:
-            with self.subTest(reply=reply), patch("podcast_automate.speech.build_opener") as build:
-                build.return_value.open.return_value = reply
+        for reply in [(b"",), (b"x",), (b"\0\0",), (b"{}", "application/json"), (b'{"error":true} ',),
+                      (PCM, "audio/pcm;rate=16000")]:
+            with self.subTest(size=len(reply[0])), patch("podcast_automate.speech.build_opener") as build:
+                build.return_value.open.side_effect = lambda *args, reply=reply, **kwargs: response(*reply)
                 with self.assertRaises(AppError):
                     self.engine.synthesize("Hallo", "Aoede", "de-DE", self.cache)
                 self.assertEqual(list(self.cache.glob("*.wav")), [])
@@ -336,14 +336,20 @@ class SpeechTests(unittest.TestCase):
             self.engine.synthesize("Hallo", "Aoede", "de-DE", self.cache)
             self.assertEqual(build.return_value.open.call_count, 2)
 
-    def test_incomplete_declared_length_is_rejected_but_pcm_brace_sample_is_valid(self):
-        incomplete = response()
-        incomplete.headers["Content-Length"] = str(len(PCM) + 2)
-        with patch("podcast_automate.speech.build_opener") as build:
-            build.return_value.open.return_value = incomplete
-            with self.assertRaises(AppError):
+    def test_incomplete_declared_length_is_asked_again_and_a_pcm_brace_sample_is_valid(self):
+        """A transfer cut before its declared length is the connection error it is, asked again twice; until
+        2026-12-23 it stopped the episode at once as invalid_audio."""
+        def incomplete(*args, **kwargs):
+            cut = response()
+            cut.headers["Content-Length"] = str(len(PCM) + 2)
+            return cut
+        with patch("podcast_automate.speech.build_opener") as build, patch("podcast_automate.speech.time.sleep"):
+            build.return_value.open.side_effect = incomplete
+            with self.assertRaises(AppError) as stopped:
                 self.engine.synthesize("Hallo", "Aoede", "de-DE", self.cache)
-            build.return_value.open.return_value = response(b"{\0" + PCM)
+            self.assertEqual((stopped.exception.code, build.return_value.open.call_count), ("openrouter_connection", 3))
+            self.assertEqual(list(self.cache.glob("*.wav")), [])
+            build.return_value.open.side_effect = [response(b"{\0" + PCM)]
             path = self.engine.synthesize("Hallo", "Aoede", "de-DE", self.cache)
             self.assertTrue(path.is_file())
 

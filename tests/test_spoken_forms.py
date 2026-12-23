@@ -2,7 +2,8 @@
 import unittest
 
 from podcast_automate.models import Chapter, EpisodeScript, Segment
-from podcast_automate.spoken_forms import SpokenForms, applied, apply, load_forms, report, spoken_text
+from podcast_automate.spoken_forms import (SpokenForms, applied, apply, bound_overrides, fitting_overrides, load_forms,
+                                           report, spoken_text, with_override)
 
 
 def table(*pairs):
@@ -15,6 +16,40 @@ def script(*texts):
         segments=[Segment(segment_id=f"seg_{i:03d}", scene_id="scene_main", chapter_id="scene_main",
                           speaker_id="host_a" if i % 2 else "host_b", text=text)
                   for i, text in enumerate(texts, 1)])
+
+
+class Overrides(unittest.TestCase):
+    """A form set by hand is bound to the text it was made for (2026-12-23)."""
+    def test_a_form_fits_only_the_text_it_was_made_for(self):
+        before, after = script("Alt.", "Bleibt."), script("Neu.", "Bleibt.")
+        decision = {"audio_approved": True}
+        for segment in before.segments:
+            decision = with_override(decision, segment, " Gesprochen. ", table())
+        self.assertEqual(decision["spoken_override_texts"], {"seg_001": "Alt.", "seg_002": "Bleibt."})
+        self.assertEqual(fitting_overrides(decision, before), ({"seg_001": "Gesprochen.", "seg_002": "Gesprochen."}, {}))
+        self.assertEqual(fitting_overrides(decision, after),
+                         ({"seg_002": "Gesprochen."}, {"seg_001": {"spoken": "Gesprochen.", "text": "Alt."}}))
+        # A segment the revision dropped, and one it added again with the old text.
+        self.assertEqual(fitting_overrides(decision, script("Alt."))[1], {"seg_002": {"spoken": "Gesprochen.", "text": "Bleibt."}})
+        # Set again for the new text, or removed: an empty form or what the table says anyway.
+        again = with_override(decision, after.segments[0], "Neu gesprochen.", table())
+        self.assertEqual(fitting_overrides(again, after)[1], {})
+        for nothing in ("", "Neuer Satz."):
+            gone = with_override(decision, after.segments[0], nothing, table(("Neu", "Neuer Satz")))
+            self.assertEqual((gone["spoken_overrides"], gone["spoken_override_texts"], gone["audio_approved"]),
+                             ({"seg_002": "Gesprochen."}, {"seg_002": "Bleibt."}, True))
+
+    def test_a_form_stored_without_its_text_fits_only_the_script_its_decision_names(self):
+        episode = script("Eins.", "Zwei.")
+        for decided, fits in (({}, True), ({"ep_001": "h1"}, True), ({"ep_001": "h0"}, False), ({"ep_002": "h0"}, True)):
+            decision = {"scripts": decided, "spoken_overrides": {"seg_001": "Anders.", "seg_002": " ", 3: "x"}}
+            fitting, stale = fitting_overrides(decision, episode, "h1")
+            self.assertEqual((fitting, stale), ({"seg_001": "Anders."}, {}) if fits else
+                             ({}, {"seg_001": {"spoken": "Anders.", "text": None}}), decided)
+            # Bound before the decision names today's script: what fits keeps fitting, what does not never fits again.
+            bound = bound_overrides(decision, episode, "h1")
+            self.assertEqual(fitting_overrides({**bound, "scripts": {"ep_001": "h1"}}, episode, "h1"), (fitting, stale))
+        self.assertEqual(bound_overrides({"audio_approved": True}, episode, "h1"), {})
 
 
 class Apply(unittest.TestCase):

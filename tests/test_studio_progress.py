@@ -4,10 +4,44 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from podcast_automate.studio_progress import read, script_progress, watch
+from podcast_automate import studio_progress
+from podcast_automate.studio_progress import memo, read, script_progress, watch
 from podcast_automate.studio_progress import safe_script_progress
 from podcast_automate.model_trace import ModelTrace
 from podcast_automate.storage import write_json
+
+
+MEMO_LIMIT = studio_progress._MEMO_LIMIT
+
+
+class MemoTests(unittest.TestCase):
+    """The cache of values derived from large files (studio_progress.memo)."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.file = Path(temp.name) / "source.json"
+        self.file.write_text("1", encoding="utf-8")
+        for name, value in (("_MEMO", {}), ("_MEMO_LIMIT", 3)):
+            change = patch.object(studio_progress, name, value)
+            change.start()
+            self.addCleanup(change.stop)
+        self.computed = []
+
+    def ask(self, key):
+        return memo(key, [self.file], lambda: self.computed.append(key) or key)
+
+    def test_at_the_limit_the_value_unused_longest_goes_first(self):
+        # Review 2026-12-23: first in, first out dropped the value every poll reads as readily as a forgotten one.
+        for key in ("a", "b", "c", "a", "d", "a"):
+            self.assertEqual(self.ask(key), key)
+        self.assertEqual(self.computed, ["a", "b", "c", "d"])
+        self.ask("b")
+        self.assertEqual(self.computed, ["a", "b", "c", "d", "b"])
+
+    def test_the_limit_holds_a_workspace_of_several_hundred_recorded_episodes(self):
+        # The overview reads two values per recorded episode on each poll; with 256 values, 126 episodes missed on all.
+        self.assertGreaterEqual(MEMO_LIMIT, 2 * 500)
 
 
 class StudioProgressTests(unittest.TestCase):

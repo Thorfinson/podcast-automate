@@ -17,6 +17,7 @@ from .call_activity import CallActivity, contract_rejection, parsed_json
 from .errors import AppError
 from .model_trace import redact
 from .models import now
+from .process import STALL_TIMEOUT_SECONDS
 from .storage import write_json
 from .text_settings import validate_reasoning
 
@@ -295,7 +296,12 @@ class OpenRouterAdapter:
         start = time.monotonic()
         write_json(directory / "output_schema.json", schema)
         try:
-            with build_opener(NoRedirect()).open(request, timeout=self.settings.text_timeout_seconds) as response:
+            # The socket's limit is the silence one read may last, not the call's: the deadline is checked between
+            # lines, so a server that fell silent could hold a call for twice its limit (review 2026-12-23).
+            # OpenRouter's keepalive comments count as output here: a model may reason longer than the stall limit
+            # without sending any of it, and the call's own limit still ends it.
+            silence = min(STALL_TIMEOUT_SECONDS, self.settings.text_timeout_seconds)
+            with build_opener(NoRedirect()).open(request, timeout=silence) as response:
                 # OpenRouter accepted the request: from here, an ending without a reported cost is unpriced.
                 self._unpriced = True
                 envelope = stream_response(response, activity, secret, start + self.settings.text_timeout_seconds)

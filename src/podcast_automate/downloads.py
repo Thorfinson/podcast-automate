@@ -148,12 +148,14 @@ def podcast_zip(root: Path, *, locked: bool = True):
     # Take a consistent selection of published exports. Remote audio jobs can
     # continue while shared locking prevents deletion of the source project.
     # A caller that knows the lock holder never writes exports passes ``locked=False``.
-    with project_lock(root, shared=True) if locked else nullcontext():
-        download = podcast_download(root)
-        if not download.recordings:
-            raise AppError("Noch keine fertigen Folgen zum Herunterladen vorhanden.", code="missing_audio")
-        with tempfile.TemporaryDirectory(prefix="podcast-download-") as directory:
-            path = Path(directory) / "podcast.zip"
+    # The lock ends with the finished archive, not with its download: a paused one kept
+    # the project busy, and nothing in it could start (review 2026-12-23).
+    with tempfile.TemporaryDirectory(prefix="podcast-download-") as directory:
+        path = Path(directory) / "podcast.zip"
+        with project_lock(root, shared=True) if locked else nullcontext():
+            download = podcast_download(root)
+            if not download.recordings:
+                raise AppError("Noch keine fertigen Folgen zum Herunterladen vorhanden.", code="missing_audio")
             # MP3 is already compressed. Copy it unchanged without loading the
             # series into memory, transcoding, or repeating any model calls.
             with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
@@ -176,4 +178,4 @@ def podcast_zip(root: Path, *, locked: bool = True):
                         source = inside(root, f"{kit['folder']}/{name}")
                         if source.is_file():
                             archive.write(source, f"{wording(download.language, 'podcast_kit')}/{name}")
-            yield path, download.filename
+        yield path, download.filename

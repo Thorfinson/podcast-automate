@@ -19,13 +19,14 @@ from .models import ResearchLimits, TopicBrief
 
 TRIAL_SUB_QUESTIONS = 3
 TRIAL_MINUTES = 20.0
-# Per run, research and script alike. The call limit also carries one episode's script run: its lower bound is 11
-# calls (table of contents, nine per episode, series review), and the completed runs measured 31 to 42.5 calls per
+# Per run, research and script alike. The call limit also carries one episode's script run: its lower bound is 8
+# calls (table of contents, six per episode, series review), and the completed runs measured 31 to 42.5 calls per
 # episode (2026-10-02). Search rounds and sources: the 18-question runs of 2026-09-26/27 needed 31 and 46 rounds and 82
 # and 114 sources, about 2.5 rounds and 6 sources per sub-question. 45 USD covers a trial's research (about 85 calls at
-# the measured 0.37 USD of Claude Sonnet 5.5) and its one-episode script run (about 44 calls at 0.83 USD); a run on Opus
-# 5.5 may reach it and stops with cost_limit_reached, from which a stop card offers a raise. The money limit only ever
-# lowers one the user set (capped_limits).
+# the measured 0.37 USD of Claude Sonnet 5.5) and its one-episode script run (one story session at about 23.5 USD,
+# cost_estimate.SESSION_USD, beside some twenty calls at 0.83 USD); a run on Opus 5.5 may reach it and stops with
+# cost_limit_reached, from which a stop card offers a raise. The money limit only ever lowers one the user set
+# (capped_limits).
 TRIAL_LIMITS = ResearchLimits(model_calls=110, search_rounds=16, sources=40, cost_usd=45.0)
 # A narrow, well-documented topic that one episode can explain, for a trial created without a topic of its own.
 TRIAL_TOPICS = {"de-DE": "Wie entsteht ein Regenbogen?", "en-US": "How does a rainbow form?"}
