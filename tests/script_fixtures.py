@@ -32,7 +32,7 @@ if args[:2] == ["auth", "status"]:
     print(json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))
     sys.exit(0)
 if args == ["--version"]:
-    print("2.1.330 (Claude Code)")
+    print("2.1.357 (Claude Code)")
     sys.exit(0)
 assert "-p" in args, args
 assert args[args.index("--tools") + 1] == "Read,Write,Edit,Glob,Grep,Bash", args

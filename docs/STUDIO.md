@@ -2,7 +2,7 @@
 title: Studio
 doc_type: frontend
 status: current
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-24
 covers:
   - src/podcast_automate/studio.py
   - src/podcast_automate/studio_worker.py
@@ -434,10 +434,11 @@ With "Automatic" („Automatisch“) the model cannot be set, and the reasoning 
 individually, choose a fixed provider. How the automatic choice picks a subscription per call, when it switches and
 which provider runs the web research:
 [Text providers and model selection](BUSINESS_LOGIC.md#text-providers-and-model-selection). An older Claude Code stops
-a job with a fixed Claude choice with the hold card **Claude Code too old** („Claude Code zu alt“).
+a job with a fixed Claude choice with the hold card **Claude Code too old** („Claude Code zu alt“), an older Codex one
+with a fixed Codex choice with **Codex too old** („Codex zu alt“).
 
 The choice applies to the editorial chat, table of contents, the teaching stage, the story agent's critiques, the
-quality reviews and the [status briefs](#status-briefs). The story agent itself is Opus 5.5 on the Claude
+quality reviews and the [status briefs](#status-briefs). The story agent itself is Opus 5.6 on the Claude
 subscription, or on your Anthropic key with a "Claude on the Anthropic API key" („Claude über den Anthropic-API-Key“) preset
 ([Calls and access](SCRIPTS.md#calls-and-access)). How each provider is called: [Text provider adapters](ARCHITECTURE.md#text-provider-adapters).
 
@@ -470,7 +471,7 @@ Where a run stores its choice: [Run folder and manifest](ARCHITECTURE.md#run-fol
 Every script and research job can continue with another text provider at any time: below the job's saved text choice,
 **Continue with …** („Weiter mit …“) offers "Claude, otherwise Astra (xhigh)" („Claude, sonst Astra (xhigh)“), "Astra (xhigh), otherwise Claude" („Astra (xhigh), sonst Claude“), "Claude only" („Nur Claude“), "Astra (xhigh) only" („Nur Astra (xhigh)“), "OpenRouter · paid per call" („OpenRouter · bezahlt pro Aufruf“) with a model selection,
 and "Claude on the Anthropic API key · paid per call" („Claude über den Anthropic-API-Key · bezahlt pro Aufruf“) (Claude on the Anthropic API key · paid per call). "Claude only" and the API key show a **Claude model** („Claude-Modell“) list, preselected with the run's own Claude model; a
-chosen model works at its preset's level, Sonnet 5.5 at high (D-170). The hold card's "Resume with Claude" („Mit Claude fortsetzen“) keeps the
+chosen model works at its preset's level, Sonnet at high (D-170). The hold card's "Resume with Claude" („Mit Claude fortsetzen“) keeps the
 catalog default. Both
 paid choices show a field **Money limit USD** („Kostengrenze USD“) for this run, which the switch needs unless the
 run already has one; **Apply** („Übernehmen“) saves the choice. If a job with a fixed provider stops because its subscription is

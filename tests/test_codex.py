@@ -120,6 +120,28 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(metadata["requested_model"], "gpt-6-astra")
         self.assertEqual(metadata["requested_reasoning_effort"], "xhigh")
 
+    def test_a_codex_older_than_the_model_needs_stops_before_the_call(self):
+        """2026-12-24: GPT-6.3 Astra, the default since then, needs Codex 0.177.0; an older one would refuse it with a
+        failure nobody can act on (codex_failed). Another model, or a version nobody can read, stops nothing."""
+        def answer(args, **kwargs):
+            if args[-1] == "--version":
+                return type("Result", (), {"returncode": 0, "stdout": f"codex-cli {version}\n", "stderr": ""})()
+            return run_process(args, **kwargs)
+        for version, model, refused in (("0.176.9", "gpt-6.3-astra", True), ("0.177.0", "gpt-6.3-astra", False),
+                                        ("test-version", "gpt-6.3-astra", False), ("0.157.1", "gpt-6-astra", False)):
+            self.adapter.settings = self.adapter.settings.model_copy(update={"codex_model": model})
+            directory = self.root / f"{version} {model}"
+            with self.subTest(version=version, model=model), \
+                    patch("podcast_automate.codex.run_process", side_effect=answer):
+                if not refused:
+                    self.assertEqual(self.adapter.probe("Thema", directory)[1]["requested_model"], model)
+                    continue
+                with self.assertRaises(AppError) as error:
+                    self.adapter.probe("Thema", directory)
+                self.assertEqual((error.exception.code, error.exception.status), ("codex_version", "blocked"))
+                self.assertIn("0.177.0", str(error.exception))
+                self.assertFalse(directory.exists(), "nothing was sent")
+
     def test_invalid_reasoning_and_model_are_rejected_before_start(self):
         with self.assertRaises(AppError):
             CodexAdapter(RuntimeSettings(), reasoning_effort='xhigh"; unsafe')

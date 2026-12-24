@@ -8,13 +8,16 @@ from datetime import date
 
 from .errors import AppError
 
-CATALOG_VERIFIED_ON = date(2026, 10, 7)
+CATALOG_VERIFIED_ON = date(2026, 12, 24)
 CATALOG_STALE_DAYS = 90
-DEFAULT_CODEX_MODEL = "gpt-6-astra"
+DEFAULT_CODEX_MODEL = "gpt-6.3-astra"
 DEFAULT_REASONING_EFFORT = "xhigh"
 REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
-# These four effort levels are supported by each preset in the installed Codex catalog.
+# These four effort levels are supported by each preset in the installed Codex catalog. GPT-6.3 Astra is the default
+# since 2026-12-24 (the user's choice, D-291); it needs Codex 0.177.0 (codex.MODEL_MINIMUM_CLI) and a paid ChatGPT
+# plan. GPT-6 Astra stays listed for runs that saved it.
 CODEX_MODELS = {
+    "gpt-6.3-astra": "GPT-6.3 Astra",
     "gpt-6-astra": "GPT-6 Astra",
     "gpt-5.6-sol": "GPT-5.6 Sol",
     "gpt-5.6-terra": "GPT-5.6 Terra",
@@ -24,10 +27,12 @@ CODEX_MODELS = {
 # Claude Code CLI 2.1.293 with a claude.ai subscription login, verified on 2026-10-07. Opus 5.5 and
 # the level xhigh need CLI 2.1.280 or newer, Sonnet 5.5 needs 2.1.284, Haiku 5.5 needs 2.1.293
 # (claude_code.MODEL_MINIMUM_CLI). Haiku 5.5 at xhigh is the default since 2026-10-07 (the user's choice, D-166);
-# Sonnet 5.5 at high was before. Sonnet 5.5, Opus 5.5 and Opus 5 stay listed for runs that saved them.
+# Sonnet 5.5 at high was before. Opus 5.6 and Sonnet 5.6 (CLI 2.1.354) took the presets of the 5.5 models on
+# 2026-12-24 (D-291); Sonnet 5.5, Opus 5.5 and Opus 5 stay listed for runs that saved them.
 DEFAULT_CLAUDE_MODEL = "claude-haiku-5-5"
 DEFAULT_CLAUDE_EFFORT = "xhigh"
-CLAUDE_MODELS = {"claude-haiku-5-5": "Claude Haiku 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5",
+CLAUDE_MODELS = {"claude-haiku-5-5": "Claude Haiku 5.5", "claude-sonnet-5-6": "Claude Sonnet 5.6",
+                 "claude-opus-5-6": "Claude Opus 5.6", "claude-sonnet-5-5": "Claude Sonnet 5.5",
                  "claude-opus-5-5": "Claude Opus 5.5", "claude-opus-5": "Claude Opus 5"}
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Stages whose task needs less thought than the run's level: the placing of expression tags for Gemini's reading.
@@ -53,12 +58,14 @@ TEXT_PROVIDERS = ("codex_cli", "claude_code", "openrouter", "claude_api", "auto"
 BILLED_TEXT_PROVIDERS = ("openrouter", "claude_api")
 # Providers that run Claude Code and share its models, levels and CLI versions.
 CLAUDE_PROVIDERS = ("claude_code", "claude_api")
-# The user's choice of 2026-10-03, verified against https://openrouter.ai/api/v1/models that day: each reports
-# structured_outputs, response_format and reasoning_effort. Astra Pro and Claude Fable 5.1 are no longer offered.
+# The user's choice of 2026-10-03, moved to the newest version of each model on 2026-12-24 (D-291) and verified
+# against https://openrouter.ai/api/v1/models that day: each reports structured_outputs, response_format and
+# reasoning_effort. A model that is no longer offered (GPT-6 Astra, Opus 5.5, Sonnet 5.5, Astra Pro, Claude Fable
+# 5.1) keeps working in the runs and settings that saved it.
 OPENROUTER_MODELS = {
-    "openai/gpt-6-astra": "GPT-6 Astra",
-    "anthropic/claude-opus-5.5": "Claude Opus 5.5",
-    "anthropic/claude-sonnet-5.5": "Claude Sonnet 5.5",
+    "openai/gpt-6.3-astra": "GPT-6.3 Astra",
+    "anthropic/claude-opus-5.6": "Claude Opus 5.6",
+    "anthropic/claude-sonnet-5.6": "Claude Sonnet 5.6",
     "deepseek/deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
 }
 OPENROUTER_EFFORTS = {model: (*REASONING_EFFORTS, "max") for model in OPENROUTER_MODELS}
@@ -70,27 +77,27 @@ TEXT_PRESETS = [
      "model": None, "reasoning_effort": "high"},
     {"id": "claude_haiku_sub", "label": "Haiku 5.5 · Claude-Abo · xhigh", "provider": "claude_code",
      "model": "claude-haiku-5-5", "reasoning_effort": "xhigh"},
-    {"id": "claude_sonnet_sub", "label": "Sonnet 5.5 · Claude-Abo · high", "provider": "claude_code",
-     "model": "claude-sonnet-5-5", "reasoning_effort": "high"},
-    {"id": "claude_opus_sub", "label": "Opus 5.5 · Claude-Abo", "provider": "claude_code",
-     "model": "claude-opus-5-5", "reasoning_effort": "xhigh"},
-    {"id": "codex_astra", "label": "Astra · Codex-Abo", "provider": "codex_cli",
-     "model": "gpt-6-astra", "reasoning_effort": "xhigh"},
+    {"id": "claude_sonnet_sub", "label": "Sonnet 5.6 · Claude-Abo · high", "provider": "claude_code",
+     "model": "claude-sonnet-5-6", "reasoning_effort": "high"},
+    {"id": "claude_opus_sub", "label": "Opus 5.6 · Claude-Abo", "provider": "claude_code",
+     "model": "claude-opus-5-6", "reasoning_effort": "xhigh"},
+    {"id": "codex_astra", "label": "Astra 6.3 · Codex-Abo", "provider": "codex_cli",
+     "model": "gpt-6.3-astra", "reasoning_effort": "xhigh"},
     # Billed to the user's own Anthropic key (D-145); Opus at high, since xhigh roughly doubles a billed run. Haiku 5.5
     # keeps xhigh: CLI 2.1.293 prices it at a twentieth of Sonnet 5.5 per token.
     {"id": "claude_haiku_api", "label": "Haiku 5.5 · xhigh · Anthropic-API-Key", "provider": "claude_api",
      "model": "claude-haiku-5-5", "reasoning_effort": "xhigh"},
-    {"id": "claude_sonnet_api", "label": "Sonnet 5.5 · high · Anthropic-API-Key", "provider": "claude_api",
-     "model": "claude-sonnet-5-5", "reasoning_effort": "high"},
-    {"id": "claude_opus_api", "label": "Opus 5.5 · high · Anthropic-API-Key", "provider": "claude_api",
-     "model": "claude-opus-5-5", "reasoning_effort": "high"},
+    {"id": "claude_sonnet_api", "label": "Sonnet 5.6 · high · Anthropic-API-Key", "provider": "claude_api",
+     "model": "claude-sonnet-5-6", "reasoning_effort": "high"},
+    {"id": "claude_opus_api", "label": "Opus 5.6 · high · Anthropic-API-Key", "provider": "claude_api",
+     "model": "claude-opus-5-6", "reasoning_effort": "high"},
     # The levels of the OpenRouter presets are the user's choice of 2026-10-03.
-    {"id": "openrouter_astra", "label": "Astra · xhigh · OpenRouter", "provider": "openrouter",
-     "model": "openai/gpt-6-astra", "reasoning_effort": "xhigh"},
-    {"id": "openrouter_opus", "label": "Opus 5.5 · medium · OpenRouter", "provider": "openrouter",
-     "model": "anthropic/claude-opus-5.5", "reasoning_effort": "medium"},
-    {"id": "openrouter_sonnet", "label": "Sonnet 5.5 · high · OpenRouter", "provider": "openrouter",
-     "model": "anthropic/claude-sonnet-5.5", "reasoning_effort": "high"},
+    {"id": "openrouter_astra", "label": "Astra 6.3 · xhigh · OpenRouter", "provider": "openrouter",
+     "model": "openai/gpt-6.3-astra", "reasoning_effort": "xhigh"},
+    {"id": "openrouter_opus", "label": "Opus 5.6 · medium · OpenRouter", "provider": "openrouter",
+     "model": "anthropic/claude-opus-5.6", "reasoning_effort": "medium"},
+    {"id": "openrouter_sonnet", "label": "Sonnet 5.6 · high · OpenRouter", "provider": "openrouter",
+     "model": "anthropic/claude-sonnet-5.6", "reasoning_effort": "high"},
     {"id": "openrouter_deepseek", "label": "DeepSeek V4.1 Flash · max · OpenRouter", "provider": "openrouter",
      "model": "deepseek/deepseek-v4.1-flash", "reasoning_effort": "max"},
 ]
@@ -107,6 +114,17 @@ def text_preset(preset_id):
     if preset is None:
         raise AppError("Unbekannte Modellauswahl. Studio neu laden.", code="invalid_backend")
     return {key: preset[key] for key in ("provider", "model", "reasoning_effort")}
+
+
+def preset_level(provider, model):
+    """The level of the model's preset with this provider, else of its family's preset (Opus, Sonnet, Haiku), or
+    None. A model a newer one replaced has no preset of its own, and a job switched to it keeps the family's level:
+    Sonnet 5.5 stays at high instead of moving to the default xhigh (D-291)."""
+    family = next((name for name in ("opus", "sonnet", "haiku") if f"claude-{name}-" in str(model)), None)
+    rows = [row for row in TEXT_PRESETS if row["provider"] == provider and row["model"]]
+    own = [row for row in rows if row["model"] == model]
+    kin = [row for row in rows if family and f"claude-{family}-" in row["model"]]
+    return next((row["reasoning_effort"] for row in own + kin), None)
 
 
 def auto_candidates(codex_model=None, effort=None):
@@ -127,24 +145,24 @@ def stage_effort(prompt_version, effort):
 
 def provider_model(provider, model):
     """Use the namespace of the explicitly chosen provider; never downgrade Pro."""
-    if provider == "openrouter" and model in {"gpt-6-astra", "gpt-6-astra-pro"}:
+    if provider == "openrouter" and model in {"gpt-6.3-astra", "gpt-6-astra", "gpt-6-astra-pro"}:
         return "openai/" + model
-    if provider == "codex_cli" and model == "openai/gpt-6-astra":
-        return "gpt-6-astra"
+    if provider == "codex_cli" and model in {"openai/gpt-6.3-astra", "openai/gpt-6-astra"}:
+        return model.removeprefix("openai/")
     if provider == "codex_cli" and model in {"gpt-6-astra-pro", "openai/gpt-6-astra-pro"}:
         raise AppError("Astra Pro bitte mit OpenRouter auswählen. Für das Codex-Abo steht Astra zur Verfügung.",
                        code="invalid_backend")
     if provider in CLAUDE_PROVIDERS:
         if model in {"opus", "claude-opus"}:
-            return "claude-opus-5-5"
+            return "claude-opus-5-6"
         if model in {"sonnet", "claude-sonnet"}:
-            return "claude-sonnet-5-5"
+            return "claude-sonnet-5-6"
         if model in {"haiku", "claude-haiku"}:
             return "claude-haiku-5-5"
         if model == "anthropic/claude-opus-5":
             return "claude-opus-5"
         if model and "/" in model:
-            raise AppError("Für das Claude-Abo eine Claude-Modell-ID wie claude-opus-5 wählen; "
+            raise AppError("Für das Claude-Abo eine Claude-Modell-ID wie claude-opus-5-6 wählen; "
                            "OpenRouter-IDs gehören zur OpenRouter-Auswahl.", code="invalid_backend")
     if provider == "auto" and model is not None:
         raise AppError("Die automatische Abo-Wahl verwendet die Katalogstandards beider Anbieter. "

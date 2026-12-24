@@ -125,8 +125,15 @@ class CostEstimateTests(unittest.TestCase):
         self.assertEqual(fallback_usd("claude-haiku-5-5"), fallback_usd("claude-sonnet-5-5"))
         self.assertEqual(per_call_usd(self.root, self.work, "research", "claude-haiku-5-5"), (0.37, "assumed"))
         self.assertEqual(per_call_usd(self.root, self.work, "script", "claude-haiku-5-5"), (0.83, "assumed"))
+        # The 5.6 models cost per token what the 5.5 models do (2026-12-24): these stand for them, in both namespaces.
+        for model, stand_in in (("claude-sonnet-5-6", "claude-sonnet-5-5"), ("claude-opus-5-6", "claude-opus-5-5"),
+                                ("anthropic/claude-sonnet-5.6", "claude-sonnet-5-5"),
+                                ("anthropic/claude-opus-5.6", "claude-opus-5-5")):
+            for kind in ("research", "script"):
+                with self.subTest(valued=model, kind=kind):
+                    self.assertEqual(per_call_usd(self.root, self.work, kind, model), (table_usd(kind, stand_in), "assumed"))
         # Any other model without a measurement counts at least as high as every measured one.
-        for model in ("claude-opus-5", "openai/gpt-6-astra", "deepseek/deepseek-v4.1-flash", "vendor/unknown-model", None):
+        for model in ("claude-opus-5", "openai/gpt-6.3-astra", "deepseek/deepseek-v4.1-flash", "vendor/unknown-model", None):
             with self.subTest(unmeasured=model):
                 self.assertGreaterEqual(fallback_usd(model), measured)
                 self.assertGreaterEqual(per_call_usd(self.root, self.work, "script", model)[0],

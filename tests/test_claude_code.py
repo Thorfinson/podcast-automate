@@ -386,13 +386,26 @@ class ClaudeCodeAdapterTests(unittest.TestCase):
                 else:
                     self.assertEqual(haiku.cli_version(), "2.1.293")
 
+    def test_opus_5_6_and_sonnet_5_6_need_the_cli_that_brought_them(self):
+        # Claude Code's changelog names 2.1.354 for both (2026-12-24, D-291).
+        from podcast_automate.claude_code import parse_version, require_cli
+        for model in ("claude-opus-5-6", "claude-sonnet-5-6"):
+            with self.subTest(model=model):
+                with self.assertRaises(AppError) as error:
+                    require_cli(parse_version("2.1.353 (Claude Code)"), model)
+                self.assertEqual((error.exception.code, error.exception.status), ("claude_version", "blocked"))
+                self.assertIn("2.1.354", str(error.exception))
+                require_cli(parse_version("2.1.354 (Claude Code)"), model)
+
     def test_the_output_cap_is_the_one_the_cli_lists_for_the_model(self):
         # CLI 2.1.286 lists Opus 5.5 and Sonnet 5.5 with 128 000 output tokens; a blanket 64 000 cut the Transformer
-        # outline of 2026-10-02. CLI 2.1.293 lists Haiku 5.5 with the same. Other model ids keep 64 000, which the
-        # fake CLI asserts for claude-opus-5.
+        # outline of 2026-10-02. CLI 2.1.293 lists Haiku 5.5 with the same, and Anthropic's model list gives it to the
+        # 5.6 models. Other model ids keep 64 000, which the fake CLI asserts for claude-opus-5.
         self.assertEqual({model: claude_code.claude_environment(model)["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]
-                          for model in ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5", None)},
-                         {"claude-haiku-5-5": "128000", "claude-sonnet-5-5": "128000", "claude-opus-5-5": "128000",
+                          for model in ("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-5-5",
+                                        "claude-opus-5-5", "claude-opus-5", None)},
+                         {"claude-haiku-5-5": "128000", "claude-sonnet-5-6": "128000", "claude-opus-5-6": "128000",
+                          "claude-sonnet-5-5": "128000", "claude-opus-5-5": "128000",
                           "claude-opus-5": "64000", None: "64000"})
         sonnet = ClaudeCodeAdapter(RuntimeSettings(text_timeout_seconds=4), model="claude-sonnet-5-5", reasoning_effort="high")
         caps = []

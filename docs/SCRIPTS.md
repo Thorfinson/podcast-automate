@@ -2,7 +2,7 @@
 title: Scripts
 doc_type: business-logic
 status: current
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-24
 covers:
   - src/podcast_automate/scripting.py
   - src/podcast_automate/script_pipeline.py
@@ -84,16 +84,16 @@ The Studio sets text model and reasoning level on the Settings page
 | Option | Meaning |
 | --- | --- |
 | `--backend codex_cli\|claude_code\|auto\|openrouter\|claude_api` | Text provider for planning, the teaching stage, the agent's critiques and the reviews; default `codex_cli`. `claude_api` is Claude on your Anthropic API key, billed per call and only with a money limit ([Claude on your own API key](BUSINESS_LOGIC.md#claude-on-your-own-api-key)); it also runs the story agent's sessions on the key ([Calls and access](#calls-and-access)). |
-| `--model` | Model ID, for example `gpt-6-astra` (Codex), `claude-sonnet-5-5` or `claude-opus-5-5` (Claude). Required for OpenRouter. |
+| `--model` | Model ID, for example `gpt-6.3-astra` (Codex), `claude-sonnet-5-6` or `claude-opus-5-6` (Claude). Required for OpenRouter. |
 | `--reasoning-effort` | `low`, `medium`, `high` or `xhigh` (`text_settings.REASONING_EFFORTS`); Claude also `max` (`text_settings.CLAUDE_EFFORTS`). Optional for OpenRouter, where the model must support the level. |
 | `--api-key` | OpenRouter key, or the Anthropic key with `claude_api`; without a value it is asked for hidden. |
 | `--max-output-tokens` | Output limit per OpenRouter call. |
 | `--web-search` | `model` (default) or `perplexity`: how a new run's supplementary research searches the web; the Perplexity key comes from `PERPLEXITY_API_KEY` ([Research runs and their web search](BUSINESS_LOGIC.md#research-runs-and-their-web-search)). |
 
-The story agent itself does not follow `--model` and `--reasoning-effort`: its sessions are Opus 5.5 at `xhigh`
+The story agent itself does not follow `--model` and `--reasoning-effort`: its sessions are Opus 5.6 at `xhigh`
 ([Story agent](#story-agent)).
 
-A new Codex run with `--model gpt-6-astra --reasoning-effort xhigh` matches the Studio's Codex choice. Defaults per
+A new Codex run with `--model gpt-6.3-astra --reasoning-effort xhigh` matches the Studio's Codex choice. Defaults per
 provider, presets and minimum Claude Code versions: [Providers and models](PRODUCT.md#providers-and-models). All
 values are stored with the run and reused on resume; a different selection needs a new run, unless the job is
 explicitly switched to another provider.
@@ -285,7 +285,7 @@ episode; the outline must have been approved in the Studio.
 ## Story agent
 
 Every episode is planned and written by the story agent (`story_agent.py`; why: D-181, D-184). Per episode one Claude
-Code session (`claude -p`, `story_agent.AGENT_MODEL` Opus 5.5, effort `story_agent.AGENT_EFFORT` `xhigh`) in
+Code session (`claude -p`, `story_agent.AGENT_MODEL` Opus 5.6, effort `story_agent.AGENT_EFFORT` `xhigh`) in
 `runs/<run_id>/story/<episode_id>/` reads the episode's material and the episodes before it, plans its own chapters,
 writes the dialogue, checks it and revises it after an editor's critique. In the narration lab (`evals/narration_lab`,
 2026-10-27) its drafts of three ten-minute cases averaged 8.0 to 8.1 on the lab's judge, where the writing prompt's

@@ -92,7 +92,7 @@ class AutomaticScriptRunTests(fixtures.ScriptProjectCase):
         self.assertEqual(len(self.calls), 7)
         self.assertEqual([c[0] for c in claude_calls], ["call_001", "call_002", "call_003"])
         self.assertEqual(claude_calls[0][1:], ("claude-haiku-5-5", "xhigh"))
-        self.assertEqual(codex_calls[0], ("call_003", "gpt-6-astra", "xhigh"))
+        self.assertEqual(codex_calls[0], ("call_003", "gpt-6.3-astra", "xhigh"))
         self.assertEqual(len(codex_calls), 5)
         work = self.root / "runs" / run.run_id
         self.assertEqual(json.loads((work / "budget.json").read_text())["model_calls"], 1 + calls_per_episode() + 1)
@@ -249,10 +249,10 @@ class AutomaticScriptRunTests(fixtures.ScriptProjectCase):
         self.assertEqual(resumed.input_hash, run.input_hash, "the inputs keep the selection the run started with")
         self.assertEqual(len(claude_calls), 3, "Astra is asked first now, and Claude is out anyway")
         # Every call at the run's level: no call of a story run has a stage level of its own (STAGE_EFFORT_CAPS).
-        self.assertEqual(set(codex_calls), {("gpt-6-astra", "xhigh")})
+        self.assertEqual(set(codex_calls), {("gpt-6.3-astra", "xhigh")})
         self.assertEqual((selection["provider"], selection["prefer"]), ("auto", "codex_cli"))
         # Claude works with the catalog default after a switch (Haiku 5.5 at xhigh, D-166), not the run's own level.
-        self.assertEqual(selection["candidates"], {"codex_cli": {"model": "gpt-6-astra", "reasoning_effort": "xhigh"},
+        self.assertEqual(selection["candidates"], {"codex_cli": {"model": "gpt-6.3-astra", "reasoning_effort": "xhigh"},
                                                    "claude_code": {"model": "claude-haiku-5-5", "reasoning_effort": "xhigh"}})
         self.assertEqual({path.name: path.read_bytes() for path in work.glob("drafts/*.json")} | finished,
                          {path.name: path.read_bytes() for path in work.glob("drafts/*.json")})
@@ -279,23 +279,26 @@ class AutomaticScriptRunTests(fixtures.ScriptProjectCase):
             approve_text_switch(self.root, research, "openrouter", model="not/listed")
         self.assertEqual(unlisted.exception.code, "invalid_text_switch")
         with self.assertRaises(AppError) as unlimited:
-            approve_text_switch(self.root, research, "openrouter", model="openai/gpt-6-astra")
+            approve_text_switch(self.root, research, "openrouter", model="openai/gpt-6.3-astra")
         # A billed provider needs the run's money limit (D-146); the switch can set it at the same time.
         self.assertEqual(unlimited.exception.code, "cost_limit_required")
-        chosen = approve_text_switch(self.root, research, "openrouter", model="openai/gpt-6-astra", cost_usd=20)
-        self.assertEqual((chosen["provider"], chosen["model"]), ("openrouter", "openai/gpt-6-astra"))
+        chosen = approve_text_switch(self.root, research, "openrouter", model="openai/gpt-6.3-astra", cost_usd=20)
+        self.assertEqual((chosen["provider"], chosen["model"], chosen["reasoning_effort"]),
+                         ("openrouter", "openai/gpt-6.3-astra", "xhigh"))
         self.assertEqual(text_key(self.root, {"api_key": "test-key"}, research), "test-key")
         approve_text_switch(self.root, research, "astra")
         self.assertIsNone(text_key(self.root, {"api_key": "test-key"}, research), "the key goes only to OpenRouter")
-        self.assertEqual(run_text_generation(work)["model"], "gpt-6-astra")
+        self.assertEqual(run_text_generation(work)["model"], "gpt-6.3-astra")
         # A research run moves to a named Claude model on the subscription and the next resume works with it (D-170).
-        approve_text_switch(self.root, research, "claude", model="claude-sonnet-5-5")
-        self.assertEqual({key: run_text_generation(work)[key] for key in ("provider", "model", "reasoning_effort")},
-                         {"provider": "claude_code", "model": "claude-sonnet-5-5", "reasoning_effort": "high"})
-        # The advisor of a blocked question stays on Opus 5.5 at xhigh whatever Claude model answers.
+        # Sonnet 5.5, which has no preset of its own since Sonnet 5.6 took it (D-291), keeps the family's level.
+        for model in ("claude-sonnet-5-6", "claude-sonnet-5-5"):
+            approve_text_switch(self.root, research, "claude", model=model)
+            self.assertEqual({key: run_text_generation(work)[key] for key in ("provider", "model", "reasoning_effort")},
+                             {"provider": "claude_code", "model": model, "reasoning_effort": "high"})
+        # The advisor of a blocked question stays on Opus 5.6 at xhigh whatever Claude model answers.
         from podcast_automate.research_advisor import advisor_selection
         advisor = advisor_selection(run_text_generation(work))
-        self.assertEqual((advisor["model"], advisor["reasoning_effort"]), ("claude-opus-5-5", "xhigh"))
+        self.assertEqual((advisor["model"], advisor["reasoning_effort"]), ("claude-opus-5-6", "xhigh"))
 
     def test_fixed_providers_never_query_quota_and_claude_runs_use_claude_only(self):
         with patch.object(subscriptions, "codex_quota", side_effect=AssertionError("no quota query")), \
@@ -391,7 +394,7 @@ class PoolUnitTests(unittest.TestCase):
         config = TopicBrief(topic="Thema")
         selection = text_generation_settings(config, backend="claude_api", model="opus", reasoning_effort="high")
         self.assertEqual((selection["provider"], selection["model"], selection["adapter_version"]),
-                         ("claude_api", "claude-opus-5-5", "claude_api.v1"))
+                         ("claude_api", "claude-opus-5-6", "claude_api.v1"))
         check_adapter_versions(selection)
         with self.assertRaises(AppError):
             check_adapter_versions({**selection, "adapter_version": "claude_code.v1"})
@@ -438,14 +441,14 @@ class PoolUnitTests(unittest.TestCase):
         mode, prefer, candidates = pool.plan(search=True)
         self.assertEqual((mode, prefer, set(candidates)), ("auto", "claude_code", {"codex_cli", "claude_code"}))
         auto = text_generation_settings(config, backend="auto")
-        self.assertEqual(auto["candidates"]["codex_cli"], {"model": "gpt-6-astra", "reasoning_effort": "xhigh"})
+        self.assertEqual(auto["candidates"]["codex_cli"], {"model": "gpt-6.3-astra", "reasoning_effort": "xhigh"})
         # Haiku 5.5 at xhigh replaced Sonnet 5.5 at high as the Claude default on 2026-10-07 (the user's choice, D-166).
         self.assertEqual(auto["candidates"]["claude_code"], {"model": "claude-haiku-5-5", "reasoning_effort": "xhigh"})
         self.assertEqual(auto["prefer"], "claude_code")
         self.assertIsNone(auto["model"])
         # One level both subscriptions know applies to both candidates; a level only one knows is refused.
         high = text_generation_settings(config, backend="auto", reasoning_effort="high")
-        self.assertEqual(high["candidates"]["codex_cli"], {"model": "gpt-6-astra", "reasoning_effort": "high"})
+        self.assertEqual(high["candidates"]["codex_cli"], {"model": "gpt-6.3-astra", "reasoning_effort": "high"})
         self.assertEqual(high["candidates"]["claude_code"], {"model": "claude-haiku-5-5", "reasoning_effort": "high"})
         for kwargs in ({"model": "x"}, {"reasoning_effort": "max"}, {"max_output_tokens": 10}):
             with self.subTest(kwargs=kwargs), self.assertRaises(AppError):
@@ -455,8 +458,8 @@ class PoolUnitTests(unittest.TestCase):
         with self.assertRaises(AppError):
             text_generation_settings(config, backend="claude_code", model="anthropic/claude-fable-5.1")
         # The bare aliases name the newest model of their family; Opus and Sonnet stay selectable next to the Haiku default.
-        self.assertEqual(text_generation_settings(config, backend="claude_code", model="opus")["model"], "claude-opus-5-5")
-        self.assertEqual(text_generation_settings(config, backend="claude_code", model="sonnet")["model"], "claude-sonnet-5-5")
+        self.assertEqual(text_generation_settings(config, backend="claude_code", model="opus")["model"], "claude-opus-5-6")
+        self.assertEqual(text_generation_settings(config, backend="claude_code", model="sonnet")["model"], "claude-sonnet-5-6")
         self.assertEqual(text_generation_settings(config, backend="claude_code", model="haiku")["model"], "claude-haiku-5-5")
         # A named Opus 5 stays Opus 5.
         self.assertEqual(text_generation_settings(config, backend="claude_code", model="anthropic/claude-opus-5")["model"],
@@ -800,7 +803,7 @@ class ProbeCliAndDoctorTests(unittest.TestCase):
         self.assertEqual(data["status"], "waiting_for_quota")
         self.assertEqual(data["lines"][0], "Codex-Abo (prolite): kein Kontingent")
         available = {**overview, "any_available": True,
-                     "claude_code": {**snapshot("claude_code", available=True), "login": {"cli_version": "2.1.92"}}}
+                     "claude_code": {**snapshot("claude_code", available=True), "login": {"cli_version": "2.1.354"}}}
         with patch("podcast_automate.doctor.quota_overview", return_value=available), \
                 patch("podcast_automate.doctor.CodexAdapter.check_login",
                       side_effect=AppError("codex login", code="authentication_required", status="blocked")):
@@ -808,11 +811,20 @@ class ProbeCliAndDoctorTests(unittest.TestCase):
         names = {check["name"]: check for check in data["checks"]}
         self.assertFalse(names["codex_login"]["ok"])
         self.assertTrue(names["claude_login"]["ok"])
-        self.assertIn("2.1.92", names["claude_login"]["detail"])
+        self.assertIn("2.1.354", names["claude_login"]["detail"])
         self.assertTrue(names["subscription_quota"]["ok"])
         self.assertTrue(names["story_writer"]["ok"])
         self.assertTrue(data["ready"])
         self.assertEqual(code, 0)
+        # A login on a Claude Code too old for the story agent's model researches, but writes no script.
+        outdated = {**available, "claude_code": {**available["claude_code"], "login": {"cli_version": "2.1.353"}}}
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}), \
+                patch("podcast_automate.doctor.quota_overview", return_value=outdated), \
+                patch("podcast_automate.doctor.CodexAdapter.check_login", return_value="ChatGPT"):
+            code, data = self.invoke("doctor", "--skip-tts", "--json")
+        names = {check["name"]: check for check in data["checks"]}
+        self.assertEqual((code, names["claude_login"]["ok"], names["story_writer"]["ok"]), (1, True, False))
+        self.assertIn("claude update", names["story_writer"]["detail"])
         with patch("podcast_automate.doctor.quota_overview", return_value=overview), \
                 patch("podcast_automate.doctor.CodexAdapter.check_login",
                       side_effect=AppError("codex login", code="authentication_required", status="blocked")):
@@ -930,7 +942,7 @@ class StatusAndStudioTests(unittest.TestCase):
         after = json.loads(self.request("/api/projects/example")[1])["job"]
         self.assertEqual((after["text_switched"], after["text_switch_choice"]), (True, "claude_first"))
         self.assertEqual(after["text_generation"]["prefer"], "claude_code")
-        self.assertEqual(after["text_generation"]["candidates"]["codex_cli"], {"model": "gpt-6-astra", "reasoning_effort": "xhigh"})
+        self.assertEqual(after["text_generation"]["candidates"]["codex_cli"], {"model": "gpt-6.3-astra", "reasoning_effort": "xhigh"})
         # Claude continues with the catalog default, Haiku 5.5 at xhigh (D-166), not the run's Opus 5.5 at medium.
         self.assertEqual(after["text_generation"]["candidates"]["claude_code"],
                          {"model": "claude-haiku-5-5", "reasoning_effort": "xhigh"})
@@ -945,10 +957,10 @@ class StatusAndStudioTests(unittest.TestCase):
                          (True, "claude-haiku-5-5", "xhigh"))
         # D-170: "Nur Claude" may name its model, which works at its preset's level (Orlagau, 2026-10-08).
         self.request("/api/projects/example/approve", {"kind": "text_switch", "run_id": "run_claude", "choice": "claude",
-                                                       "model": "claude-sonnet-5-5"})
+                                                       "model": "claude-sonnet-5-6"})
         sonnet = json.loads(self.request("/api/projects/example")[1])["job"]
         self.assertEqual((sonnet["text_switch_choice"], sonnet["text_generation"]["model"], sonnet["text_generation"]["reasoning_effort"]),
-                         ("claude", "claude-sonnet-5-5", "high"))
+                         ("claude", "claude-sonnet-5-6", "high"))
         status, _, _ = self.request("/api/projects/example/approve", {"kind": "text_switch", "run_id": "run_claude",
                                                                       "choice": "claude", "model": "claude-unknown"})
         self.assertEqual(status, 400, "only a listed Claude model")

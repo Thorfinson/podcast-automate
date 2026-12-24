@@ -28,8 +28,9 @@ class TextSelectionTests(unittest.TestCase):
         choice to the partner, and only an applied proposal saved it, for that one project."""
         self.subscriptions_store()
         boot = json.loads(self.request("/api/bootstrap")[1])
-        # Sonnet 5.5 at high joined as its own preset next to Opus 5.5 (2026-09-29); Sonnet and Opus on the user's
-        # Anthropic key followed (2026-10-07, D-145), then Haiku 5.5 at xhigh on both (2026-10-07, D-166).
+        # Sonnet at high joined as its own preset next to Opus (2026-09-29); Sonnet and Opus on the user's Anthropic
+        # key followed (2026-10-07, D-145), then Haiku 5.5 at xhigh on both (2026-10-07, D-166). A newer version of a
+        # model takes its preset, so the number stays (2026-12-24, D-291).
         self.assertEqual(len(boot["text_catalog"]["presets"]), 13)
         for preset in TEXT_PRESETS:
             with self.subTest(preset=preset["id"]):
@@ -82,6 +83,21 @@ class TextSelectionTests(unittest.TestCase):
             text_generation_settings(self.config, saved=saved, reasoning_effort="high")
         with self.assertRaises(AppError):
             TextChoice(provider="openrouter", model=selected.model, reasoning_effort="xhigh").kwargs()
+
+    def test_a_choice_saved_with_an_older_version_of_a_model_stays_as_it_is(self):
+        """D-291: the presets moved to Opus 5.6, Sonnet 5.6 and GPT-6.3 Astra; a run or setting that saved the version
+        before keeps it, with its level, in both namespaces."""
+        for provider, model, effort in (("claude_code", "claude-sonnet-5-5", "high"), ("claude_code", "claude-opus-5-5", "xhigh"),
+                                        ("claude_api", "claude-opus-5-5", "high"), ("codex_cli", "gpt-6-astra", "xhigh"),
+                                        ("openrouter", "openai/gpt-6-astra", "xhigh"),
+                                        ("openrouter", "anthropic/claude-sonnet-5.5", "high")):
+            with self.subTest(provider=provider, model=model):
+                saved = TextChoice(provider=provider, model=model, reasoning_effort=effort).normalized()
+                self.assertEqual((saved["model"], saved["reasoning_effort"]), (model, effort))
+        # The bare name of the newest Astra gets the namespace of the chosen provider, as the version before does.
+        self.assertEqual(TextChoice(provider="openrouter", model="gpt-6.3-astra").normalized()["model"], "openai/gpt-6.3-astra")
+        self.assertEqual(TextChoice(provider="codex_cli", model="openai/gpt-6.3-astra").normalized()["model"], "gpt-6.3-astra")
+        self.assertEqual(TextChoice(provider="codex_cli", model="openai/gpt-6-astra").normalized()["model"], "gpt-6-astra")
 
     def test_pro_is_never_silently_downgraded_and_invalid_presets_never_start_workers(self):
         selected = TextChoice(provider="openrouter", model="gpt-6-astra-pro")

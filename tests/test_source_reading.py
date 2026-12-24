@@ -1,6 +1,7 @@
 """How a source's bytes become text, a title and a date: charsets, a page's parts and blocks, what a PDF says about
 itself, and what the import asks when an address does not answer (review 2026-12-23)."""
 import gzip
+import io
 import json
 import socket
 import tempfile
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 from podcast_automate import sources
 from podcast_automate.errors import AppError
+from podcast_automate.pdf_text import without_page_numbers
 from podcast_automate.research_models import SourceCandidate, SourceDocument, SourceIndex, SourceSection
 from podcast_automate.research_reader import SourceReader, counted_sections
 from podcast_automate.sources import cited_documents, decoded, extract, import_source
@@ -313,6 +315,69 @@ class ReaderTests(unittest.TestCase):
             self.assertEqual([call.args[0].id for call in counted.call_args_list], new)
             for query in ("Löhne", "Preise"):
                 self.assertEqual(reader.search(query), SourceReader(index).search(query))
+
+
+def numbered_pdf(pages):
+    """A PDF whose page N shows the lines of ``pages[N]`` one below the other."""
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+    writer = PdfWriter()
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                             NameObject("/BaseFont"): NameObject("/Helvetica")})
+    for lines in pages:
+        sheet = writer.add_blank_page(width=612, height=792)
+        sheet[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+        stream = DecodedStreamObject()
+        stream.set_data(("BT /F1 12 Tf 14 TL 30 700 Td " + " ".join(f"({line}) Tj T*" for line in lines) + " ET").encode())
+        sheet[NameObject("/Contents")] = stream
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+class PageNumberTests(unittest.TestCase):
+    """A printed page number is no part of the text (D-290)."""
+    BODY = "Robust systems share most of these principles, and the authors describe each of them at length here."
+
+    def test_a_page_number_does_not_become_a_figure_of_the_next_sentence(self):
+        # The lecture behind the finding of "423 studies": the page before ends "two-thirds of these".
+        starts = ["The nested rules follow.", "Moving up a level in generality.", "studies confirm that robust systems last.",
+                  "allocation. The prediction was different.", "design than the zero level predicted."]
+        raw = numbered_pdf([[str(421 + at), start, self.BODY] for at, start in enumerate(starts)])
+        sections = extract(raw, "application/pdf", "lecture.pdf")[3]
+        self.assertEqual([(section.page, section.text) for section in sections],
+                         [(at, f"{start} {self.BODY}") for at, start in enumerate(starts, 1)])
+
+    def test_running_heads_and_feet_lose_only_the_number(self):
+        def shown(edges, top=True):
+            pages = without_page_numbers(["\n".join([edge, self.BODY] if top else [self.BODY, edge]) for edge in edges])
+            return [page.split("\n")[0 if top else -1] for page in pages]
+        for edges, left in (
+                (["58 Jane Doe", "On Wages 59", "60 Jane Doe", "On Wages 61", "62 Jane Doe"],
+                 ["Jane Doe", "On Wages", "Jane Doe", "On Wages", "Jane Doe"]),
+                (["1343Wealth", "1344 Wealth", "1345Wealth", "1346 Wealth"], ["Wealth"] * 4),
+                (["Page 7 of 90", "Page 8 of 90", "Page 9 of 90", "Page 10 of 90"], [""] * 4),
+                (["- 3 -", "- 4 -", "- 5 -", "- 6 -"], [""] * 4)):
+            for top in (True, False):
+                with self.subTest(edges[0], top=top):
+                    self.assertEqual(shown(edges, top), left)
+
+    def test_a_chapters_first_page_may_have_its_number_at_the_foot(self):
+        pages = [f"{number}\n{self.BODY}" for number in range(30, 38)]
+        pages[4] = f"A new chapter\n{self.BODY}\n34"
+        self.assertEqual(without_page_numbers(pages)[4], f"A new chapter\n{self.BODY}\n")
+
+    def test_every_other_number_at_a_pages_edge_stays(self):
+        figures = ["423 studies confirm it.", "Of the towns, 17", "1984 was a dry year.", "12 of them left.", "Table 3"]
+        beside = [f"{line}\n{self.BODY}\n{at}" for at, line in enumerate(figures, 1)]
+        self.assertEqual(without_page_numbers(beside), [f"{line}\n{self.BODY}\n" for line in figures])
+        for kind, pages in (
+                ("figures without page numbers", [f"{line}\n{self.BODY}" for line in figures]),
+                ("a table's years on every page", [f"2021\n2022\n2023\n{self.BODY}"] * 6),
+                ("two pages are no series", [f"7\n{self.BODY}", f"8\n{self.BODY}"]),
+                ("no text at all", ["", "", ""])):
+            with self.subTest(kind):
+                self.assertEqual(without_page_numbers(pages), pages)
 
 
 class DescriptionTests(unittest.TestCase):

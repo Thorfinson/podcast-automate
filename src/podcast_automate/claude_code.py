@@ -5,7 +5,9 @@ Same contract as :class:`CodexAdapter`: ``structured(prompt, output_type, direct
 validated object and public metadata. The CLI runs non-interactively with ``--output-format
 stream-json``; the last ``result`` line carries ``structured_output``. Verified against Claude Code
 2.1.92 on 2026-09-19 (``docs/specs/2026-09-19-claude-backend-plan.md``, Phase 0), against 2.1.283 with Opus 5.5 on
-2026-09-26, against 2.1.284 with Sonnet 5.5 on 2026-09-29 and against 2.1.293's model catalog for Haiku 5.5 on 2026-10-07.
+2026-09-26, against 2.1.284 with Sonnet 5.5 on 2026-09-29 and against 2.1.293's model catalog for Haiku 5.5 on
+2026-10-07. The entries of Opus 5.6 and Sonnet 5.6 come from Claude Code's changelog and Anthropic's model list
+(2026-12-24), without a call yet.
 """
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ from pydantic import SecretStr, ValidationError
 
 from .call_activity import (CallActivity, clean_status, contract_rejection, mentions, provider_json, rate_limit_refused,
                             write_rejected_output)
-from .codex import MONTHS, subscription_environment
+from .codex import MONTHS, parse_version, subscription_environment, version_text
 from .errors import AppError
 from .models import TextProbeOutput
 from .openrouter import strict_schema
@@ -46,8 +48,10 @@ FIRST_PARTY = (None, "firstParty")
 # Opus 5.5 and the level xhigh are refused by older CLIs (2.1.92 names 2.1.280 as the minimum).
 MINIMUM_CLI_VERSION = (2, 1, 280)
 # Models a newer CLI brings: 2.1.283 has no catalog entry for Sonnet 5.5, 2.1.284 has (2026-09-29); 2.1.289 and
-# 2.1.292 have none for Haiku 5.5, 2.1.293 has (2026-10-07).
-MODEL_MINIMUM_CLI = {"claude-sonnet-5-5": (2, 1, 284), "claude-haiku-5-5": (2, 1, 293)}
+# 2.1.292 have none for Haiku 5.5, 2.1.293 has (2026-10-07). Opus 5.6 and Sonnet 5.6 came with 2.1.354 (its
+# changelog, 2026-12-24).
+MODEL_MINIMUM_CLI = {"claude-sonnet-5-5": (2, 1, 284), "claude-haiku-5-5": (2, 1, 293),
+                     "claude-opus-5-6": (2, 1, 354), "claude-sonnet-5-6": (2, 1, 354)}
 # Windows accepts 32 767 characters per command line, the terminating null included; the schema travels as one
 # argument. Both limits count the line as Windows receives it: every '"' of the schema arrives as '\"', about 16 % of
 # a schema's characters (review 2026-10-02: the raw length let a schema pass that the escaped line exceeded).
@@ -66,8 +70,9 @@ MAX_BUDGET_USD = 12.0
 MAX_OUTPUT_TOKENS = 64_000
 # Models the CLI lists with a higher cap: 2.1.286 gives Opus 5.5 and Sonnet 5.5 128 000 output tokens (default and
 # upper bound). The 64 000 above halved that and cut the 18-episode Transformer outline of 2026-10-02. 2.1.293 lists
-# Haiku 5.5 with the same 128 000.
-MODEL_OUTPUT_TOKENS = {"claude-opus-5-5": 128_000, "claude-sonnet-5-5": 128_000, "claude-haiku-5-5": 128_000}
+# Haiku 5.5 with the same 128 000; Anthropic's model list gives Opus 5.6 and Sonnet 5.6 the same.
+MODEL_OUTPUT_TOKENS = {"claude-opus-5-6": 128_000, "claude-sonnet-5-6": 128_000, "claude-opus-5-5": 128_000,
+                       "claude-sonnet-5-5": 128_000, "claude-haiku-5-5": 128_000}
 # Claude Opus 5 has a 200 000-token window. Research prompts (German prose plus JSON) measured
 # about 1.6 characters per token, so this cap keeps a call inside the window with room for the
 # system prompt and the answer. A larger prompt is refused before the CLI starts.
@@ -75,8 +80,10 @@ PROMPT_LIMIT_CHARS = 300_000
 BASE_WINDOW_TOKENS = 200_000
 # Windows that differ from Opus 5's. CLI 2.1.283 lists Opus 5.5 with a native 1 000 000-token window
 # (no [1m] suffix, no beta flag); on this run's research prompts it measured 2.1 to 2.4 characters per token.
-# CLI 2.1.284 lists Sonnet 5.5 with the same native window and 128 000 output tokens, CLI 2.1.293 Haiku 5.5.
-CONTEXT_WINDOW_TOKENS = {"claude-opus-5-5": 1_000_000, "claude-sonnet-5-5": 1_000_000, "claude-haiku-5-5": 1_000_000}
+# CLI 2.1.284 lists Sonnet 5.5 with the same native window and 128 000 output tokens, CLI 2.1.293 Haiku 5.5;
+# Opus 5.6 and Sonnet 5.6 have the same window.
+CONTEXT_WINDOW_TOKENS = {"claude-opus-5-6": 1_000_000, "claude-sonnet-5-6": 1_000_000, "claude-opus-5-5": 1_000_000,
+                         "claude-sonnet-5-5": 1_000_000, "claude-haiku-5-5": 1_000_000}
 SEARCH_TOOLS = "WebSearch,WebFetch"
 
 
@@ -158,13 +165,18 @@ def claude_api_environment(model, key) -> dict[str, str]:
     return environment
 
 
-def parse_version(text) -> tuple[int, int, int] | None:
-    match = re.search(r"(\d+)\.(\d+)\.(\d+)", str(text or ""))
-    return tuple(int(part) for part in match.groups()) if match else None
+def minimum_cli(model) -> tuple[int, int, int]:
+    """The oldest Claude Code that can run ``model``."""
+    return max(MINIMUM_CLI_VERSION, MODEL_MINIMUM_CLI.get(model, MINIMUM_CLI_VERSION))
 
 
-def version_text(version) -> str | None:
-    return ".".join(str(part) for part in version) if version else None
+def require_cli(version, model) -> None:
+    """Stop with ``claude_version`` when the installed Claude Code (parse_version) is older than ``model`` needs."""
+    minimum = minimum_cli(model)
+    if version < minimum:
+        raise AppError(f"Claude Code {version_text(version)} ist älter als die für {model} geprüfte Version "
+                       f"{version_text(minimum)}. Bitte mit 'claude update' aktualisieren.",
+                       code="claude_version", status="blocked")
 
 
 def format_local(moment: datetime) -> str:
@@ -436,11 +448,7 @@ class ClaudeCodeAdapter:
             version = parse_version(result.stdout) if result.returncode == 0 else None
             if version is None:
                 raise AppError("Die Claude-Code-Version konnte nicht gelesen werden.", code="claude_failed")
-            minimum = max(MINIMUM_CLI_VERSION, MODEL_MINIMUM_CLI.get(self.model, MINIMUM_CLI_VERSION))
-            if version < minimum:
-                raise AppError(f"Claude Code {version_text(version)} ist älter als die für {self.model} geprüfte Version "
-                               f"{version_text(minimum)}. Bitte mit 'claude update' aktualisieren.",
-                               code="claude_version", status="blocked")
+            require_cli(version, self.model)
             self._version = version_text(version)
         return self._version
 

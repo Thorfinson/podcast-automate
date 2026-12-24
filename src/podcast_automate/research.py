@@ -49,7 +49,7 @@ PLAIN_LANGUAGE = TERMINOLOGY + TEACHING_SCOPE + fragment("plain_language")
 # Model work that was rejected (invalid output, unobserved search, provider failure) stays charged.
 UNANSWERED_CALL_CODES = frozenset({
     "timeout", "stall", "interrupted", "missing_executable", "codex_missing", "claude_missing",
-    "authentication_required", "subscription_required", "claude_version", "prompt_too_large",
+    "authentication_required", "subscription_required", "claude_version", "codex_version", "prompt_too_large",
     "invalid_output_schema", "unsupported_codex_launcher", "unsupported_claude_launcher",
     "anthropic_key_required", "anthropic_authentication",
     # Refused before the request goes out (provider_pool.AdapterPool.structured, openrouter.require_key).

@@ -2,7 +2,7 @@
 title: Product
 doc_type: product
 status: current
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-24
 covers:
   - src/podcast_automate/text_settings.py
   - src/podcast_automate/speech.py
@@ -89,7 +89,7 @@ Every model answer must satisfy a strict JSON schema and is checked deterministi
 ## Providers and models
 
 **Text and audio are chosen independently**, for example Codex plans and reviews the script and Gemini records it
-through Google; the script itself is always written by the story agent, Claude Opus 5.5 (below). **Codex** is the locally installed Codex CLI with a ChatGPT subscription login, **Claude** the Claude Code
+through Google; the script itself is always written by the story agent, Claude Opus 5.6 (below). **Codex** is the locally installed Codex CLI with a ChatGPT subscription login, **Claude** the Claude Code
 CLI with a claude.ai login (any Claude subscription; a whole series uses much of a plan's quota). The text models do not run offline on the PC, and neither
 subscription bills individual calls. OpenRouter serves text models with structured JSON answers, paid from your
 OpenRouter credit. **Claude on the API key** (`claude_api`) is the Claude Code CLI on your own Anthropic API key, for
@@ -116,40 +116,48 @@ The presets the Studio offers (`text_settings.TEXT_PRESETS`):
 
 | Preset (label in the Studio) | Provider | Model ID | Level |
 | --- | --- | --- | --- |
-| "Automatic · Claude, otherwise Codex" („Automatisch · Claude, sonst Codex“) (`auto_subscriptions`) | Claude, else Codex subscription | `claude-haiku-5-5` and `gpt-6-astra` | `xhigh` (both) |
-| "Automatic · Claude, otherwise Codex · high" („Automatisch · Claude, sonst Codex · high“) (`auto_subscriptions_high`) | Claude, else Codex subscription | `claude-haiku-5-5` and `gpt-6-astra` | `high` (both) |
+| "Automatic · Claude, otherwise Codex" („Automatisch · Claude, sonst Codex“) (`auto_subscriptions`) | Claude, else Codex subscription | `claude-haiku-5-5` and `gpt-6.3-astra` | `xhigh` (both) |
+| "Automatic · Claude, otherwise Codex · high" („Automatisch · Claude, sonst Codex · high“) (`auto_subscriptions_high`) | Claude, else Codex subscription | `claude-haiku-5-5` and `gpt-6.3-astra` | `high` (both) |
 | "Haiku 5.5 · Claude subscription · xhigh" („Haiku 5.5 · Claude-Abo · xhigh“) (`claude_haiku_sub`) | Claude subscription | `claude-haiku-5-5` | `xhigh` |
-| "Sonnet 5.5 · Claude subscription · high" („Sonnet 5.5 · Claude-Abo · high“) (`claude_sonnet_sub`) | Claude subscription | `claude-sonnet-5-5` | `high` |
-| "Opus 5.5 · Claude subscription" („Opus 5.5 · Claude-Abo“) (`claude_opus_sub`) | Claude subscription | `claude-opus-5-5` | `xhigh` |
-| "Astra · Codex subscription" („Astra · Codex-Abo“) (`codex_astra`) | Codex subscription | `gpt-6-astra` | `xhigh` |
+| "Sonnet 5.6 · Claude subscription · high" („Sonnet 5.6 · Claude-Abo · high“) (`claude_sonnet_sub`) | Claude subscription | `claude-sonnet-5-6` | `high` |
+| "Opus 5.6 · Claude subscription" („Opus 5.6 · Claude-Abo“) (`claude_opus_sub`) | Claude subscription | `claude-opus-5-6` | `xhigh` |
+| "Astra 6.3 · Codex subscription" („Astra 6.3 · Codex-Abo“) (`codex_astra`) | Codex subscription | `gpt-6.3-astra` | `xhigh` |
 | "Haiku 5.5 · xhigh · Anthropic API key" („Haiku 5.5 · xhigh · Anthropic-API-Key“) (`claude_haiku_api`) | Claude on your Anthropic API key, billed | `claude-haiku-5-5` | `xhigh` |
-| "Sonnet 5.5 · high · Anthropic API key" („Sonnet 5.5 · high · Anthropic-API-Key“) (`claude_sonnet_api`) | Claude on your Anthropic API key, billed | `claude-sonnet-5-5` | `high` |
-| "Opus 5.5 · high · Anthropic API key" („Opus 5.5 · high · Anthropic-API-Key“) (`claude_opus_api`) | Claude on your Anthropic API key, billed | `claude-opus-5-5` | `high` (`xhigh` roughly doubles a billed run) |
-| ["Astra · xhigh · OpenRouter"](https://openrouter.ai/openai/gpt-6-astra) (`openrouter_astra`) | OpenRouter | `openai/gpt-6-astra` | `xhigh` |
-| ["Opus 5.5 · medium · OpenRouter"](https://openrouter.ai/anthropic/claude-opus-5.5) (`openrouter_opus`) | OpenRouter | `anthropic/claude-opus-5.5` | `medium` |
-| ["Sonnet 5.5 · high · OpenRouter"](https://openrouter.ai/anthropic/claude-sonnet-5.5) (`openrouter_sonnet`) | OpenRouter | `anthropic/claude-sonnet-5.5` | `high` |
+| "Sonnet 5.6 · high · Anthropic API key" („Sonnet 5.6 · high · Anthropic-API-Key“) (`claude_sonnet_api`) | Claude on your Anthropic API key, billed | `claude-sonnet-5-6` | `high` |
+| "Opus 5.6 · high · Anthropic API key" („Opus 5.6 · high · Anthropic-API-Key“) (`claude_opus_api`) | Claude on your Anthropic API key, billed | `claude-opus-5-6` | `high` (`xhigh` roughly doubles a billed run) |
+| ["Astra 6.3 · xhigh · OpenRouter"](https://openrouter.ai/openai/gpt-6.3-astra) (`openrouter_astra`) | OpenRouter | `openai/gpt-6.3-astra` | `xhigh` |
+| ["Opus 5.6 · medium · OpenRouter"](https://openrouter.ai/anthropic/claude-opus-5.6) (`openrouter_opus`) | OpenRouter | `anthropic/claude-opus-5.6` | `medium` |
+| ["Sonnet 5.6 · high · OpenRouter"](https://openrouter.ai/anthropic/claude-sonnet-5.6) (`openrouter_sonnet`) | OpenRouter | `anthropic/claude-sonnet-5.6` | `high` |
 | ["DeepSeek V4.1 Flash · max · OpenRouter"](https://openrouter.ai/deepseek/deepseek-v4.1-flash) (`openrouter_deepseek`) | OpenRouter | `deepseek/deepseek-v4.1-flash` | `max` |
 
-**Automatic** („Automatisch“) is the Studio's default preset; a saved choice is kept. Other model IDs work only
-through the CLI option `--model` ([Commands](#commands)).
+**Automatic** („Automatisch“) is the Studio's default preset; a saved choice is kept, one with an older version of a
+model too: the settings page shows it as the previous choice until you pick a preset (why: D-291). Other model IDs
+work only through the CLI option `--model` ([Commands](#commands)).
 
 ### Models and levels per provider
 
 | Provider | Models | Default | Reasoning levels | Source |
 | --- | --- | --- | --- | --- |
-| Claude subscription or Claude on the API key (Claude Code, `text_settings.CLAUDE_PROVIDERS`) | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-opus-5` (kept for runs that saved it) | `claude-haiku-5-5` at `xhigh` (why: D-166); `max` stays an explicit choice | `low`, `medium`, `high`, `xhigh`, `max` | `text_settings.CLAUDE_MODELS`, `DEFAULT_CLAUDE_MODEL`, `DEFAULT_CLAUDE_EFFORT`, `CLAUDE_EFFORTS` |
-| Codex subscription (Codex CLI) | `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5` | `gpt-6-astra` at `xhigh` | `low`, `medium`, `high`, `xhigh` | `text_settings.CODEX_MODELS`, `DEFAULT_CODEX_MODEL`, `DEFAULT_REASONING_EFFORT`, `REASONING_EFFORTS` |
-| OpenRouter | `openai/gpt-6-astra`, `anthropic/claude-opus-5.5`, `anthropic/claude-sonnet-5.5`, `deepseek/deepseek-v4.1-flash` (why: D-032) | the model's own default when no level is selected | DeepSeek V4.1 Flash: `low`, `high`, `max`; the other three: `low`, `medium`, `high`, `xhigh`, `max` | `text_settings.OPENROUTER_MODELS`, `OPENROUTER_EFFORTS` |
+| Claude subscription or Claude on the API key (Claude Code, `text_settings.CLAUDE_PROVIDERS`) | `claude-haiku-5-5`, `claude-sonnet-5-6`, `claude-opus-5-6`; `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-opus-5` (kept for runs that saved them) | `claude-haiku-5-5` at `xhigh` (why: D-166); `max` stays an explicit choice | `low`, `medium`, `high`, `xhigh`, `max` | `text_settings.CLAUDE_MODELS`, `DEFAULT_CLAUDE_MODEL`, `DEFAULT_CLAUDE_EFFORT`, `CLAUDE_EFFORTS` |
+| Codex subscription (Codex CLI) | `gpt-6.3-astra`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5` | `gpt-6.3-astra` at `xhigh` | `low`, `medium`, `high`, `xhigh` | `text_settings.CODEX_MODELS`, `DEFAULT_CODEX_MODEL`, `DEFAULT_REASONING_EFFORT`, `REASONING_EFFORTS` |
+| OpenRouter | `openai/gpt-6.3-astra`, `anthropic/claude-opus-5.6`, `anthropic/claude-sonnet-5.6`, `deepseek/deepseek-v4.1-flash` (why: D-032, D-291) | the model's own default when no level is selected | DeepSeek V4.1 Flash: `low`, `high`, `max`; the other three: `low`, `medium`, `high`, `xhigh`, `max` | `text_settings.OPENROUTER_MODELS`, `OPENROUTER_EFFORTS` |
 
 - **Claude Code versions.** Every Claude call needs Claude Code 2.1.280 or newer (`claude_code.MINIMUM_CLI_VERSION`,
-  for Opus 5.5 and `xhigh`), Sonnet 5.5 needs 2.1.284 and Haiku 5.5 2.1.293 (`claude_code.MODEL_MINIMUM_CLI`; update with
-  `claude update`).
-- **Catalog verification.** Presets and levels were matched against Codex CLI 0.157.1 (2026-09-26) and Claude Code
-  2.1.293; the catalog was last verified on 2026-10-07 (`text_settings.CATALOG_VERIFIED_ON`). `pla doctor` reports its
-  age and calls it stale after 90 days (`text_settings.CATALOG_STALE_DAYS`). Availability depends on the local
-  installation and the account.
+  for Opus 5.5 and `xhigh`), Sonnet 5.5 needs 2.1.284, Haiku 5.5 2.1.293, and Opus 5.6 and Sonnet 5.6 need **2.1.354**
+  (`claude_code.MODEL_MINIMUM_CLI`; update with `claude update`). Since the story agent runs on Opus 5.6, writing a
+  script needs 2.1.354 whatever the text model is; an older one stops the run before its first paid call.
+- **Codex versions.** GPT-6.3 Astra needs Codex CLI **0.177.0** or newer (`codex.MODEL_MINIMUM_CLI`; update with
+  `npm install -g @openai/codex@latest`) and a paid ChatGPT plan. A free account's model list had no Astra at all on
+  2026-12-24, only GPT-6 Luna and GPT-5.6 Luna.
+- **Data retention.** Anthropic offers Opus 5.6 only with its 30-day data retention. An Anthropic API organisation with
+  zero data retention cannot use it, and so cannot run the story agent on its key.
+- **Catalog verification.** The catalog was last verified on 2026-12-24 (`text_settings.CATALOG_VERIFIED_ON`), against
+  the model list of Codex CLI 0.180.0, Claude Code's changelog and options at 2.1.358 and OpenRouter's catalog; no call
+  has run on Opus 5.6, Sonnet 5.6 or GPT-6.3 Astra yet (see V-85). `pla doctor` reports the catalog's age and calls it
+  stale after 90 days (`text_settings.CATALOG_STALE_DAYS`). Availability depends on the local installation and the
+  account.
 - **OpenRouter catalog.** The DeepSeek preset uses `reasoning.effort=max`, not an invented model suffix. The
-  [public API catalog](https://openrouter.ai/api/v1/models), checked on 2026-10-03, lists these levels and
+  [public API catalog](https://openrouter.ai/api/v1/models), checked on 2026-12-24, lists these levels and
   `structured_outputs` and `response_format` for all four models; the Studio still requires matching providers and
   checks every answer locally. An unsupported level is refused, never silently replaced.
 
@@ -158,9 +166,9 @@ through the CLI option `--model` ([Commands](#commands)).
 | Use | Model | Source |
 | --- | --- | --- |
 | **Status brief** („Kurzbericht“) during research and drafting, at `low` | `gpt-5.6-luna` for Codex jobs, `claude-haiku-4-5` for Claude subscription jobs, `deepseek/deepseek-v4.1-flash` for OpenRouter jobs; none for jobs on the Anthropic API key (why: D-149) | `status_summary.STATUS_MODELS`, [Progress and telemetry](STUDIO.md#progress-and-telemetry) |
-| Advisor for blocked sub-questions | `claude-opus-5-5` at `xhigh` when the run uses the fixed Claude subscription; other selections, Claude on the API key included, keep their own | `research_advisor.ADVISOR_MODEL`, `ADVISOR_EFFORT`, [Blocked sub-questions and decisions](RESEARCH.md#blocked-sub-questions-and-decisions) |
+| Advisor for blocked sub-questions | `claude-opus-5-6` at `xhigh` when the run uses the fixed Claude subscription; other selections, Claude on the API key included, keep their own | `research_advisor.ADVISOR_MODEL`, `ADVISOR_EFFORT`, [Blocked sub-questions and decisions](RESEARCH.md#blocked-sub-questions-and-decisions) |
 | Gap probe with Jev | `typesafe/jev-1.13` via OpenRouter | `jev.JEV_MODEL`, [Gap probe](RESEARCH.md#gap-probe) |
-| Story agent, the writer of every script | `claude-opus-5-5` at `xhigh` through Claude Code, on the Claude subscription, or on your Anthropic key when the run's text model is Claude on the API key (why: D-181, D-184) | `story_agent.AGENT_MODEL`, `AGENT_EFFORT`, [Story agent](SCRIPTS.md#story-agent) |
+| Story agent, the writer of every script | `claude-opus-5-6` at `xhigh` through Claude Code, on the Claude subscription, or on your Anthropic key when the run's text model is Claude on the API key (why: D-181, D-184, D-291) | `story_agent.AGENT_MODEL`, `AGENT_EFFORT`, [Story agent](SCRIPTS.md#story-agent) |
 
 ### Speech
 

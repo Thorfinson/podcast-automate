@@ -614,7 +614,7 @@ class StoryRunTests(ScriptProjectCase):
         self.assertEqual(len(sessions), 1)
         metadata = json.loads((sessions[0] / "metadata.json").read_text(encoding="utf-8"))
         self.assertEqual(metadata["reported_cost_usd"], 1.5)
-        self.assertEqual(metadata["model"], "claude-opus-5-5")
+        self.assertEqual(metadata["model"], "claude-opus-5-6")
         # No narration review and no polishing; the draft was reviewed as the agent wrote it.
         self.assertFalse((work / "narration").exists())
         self.assertFalse((work / "polishing").exists())
@@ -1286,12 +1286,12 @@ class SessionUnitTests(unittest.TestCase):
         self.assertEqual(rule_path(PureWindowsPath(r"C:\Users\me\p")), "//c/Users/me/p")
 
     def test_only_a_claude_code_known_to_have_the_restricted_mode_gets_it(self):
-        from podcast_automate.story_agent import restricted_mode
+        from podcast_automate.story_agent import installed_cli, restricted_mode
         cli = self.folder / "cli.py"
         for answer, expected in (("2.1.293 (Claude Code)", True), ("2.1.292 (Claude Code)", False), ("", False)):
             cli.write_text(f"print({answer!r})", encoding="utf-8")
-            self.assertEqual(restricted_mode([sys.executable, str(cli)]), expected, answer)
-        self.assertFalse(restricted_mode([str(self.folder / "missing")]))
+            self.assertEqual(restricted_mode(installed_cli([sys.executable, str(cli)])), expected, answer)
+        self.assertFalse(restricted_mode(installed_cli([str(self.folder / "missing")])))
 
     def test_the_session_finds_python_and_starts_without_the_users_memory(self):
         """2026-12-23 review: the task says ``python``, which macOS and most Linux systems do not have; and 101 sessions

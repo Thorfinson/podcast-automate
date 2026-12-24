@@ -23,6 +23,19 @@ from .storage import write_json
 from .text_settings import validate_model, validate_reasoning
 
 
+# Models a newer Codex brings: its model list names 0.177.0 as the oldest client of GPT-6.3 Astra (2026-12-24).
+MODEL_MINIMUM_CLI = {"gpt-6.3-astra": (0, 177, 0)}
+
+
+def parse_version(text) -> tuple[int, int, int] | None:
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)", str(text or ""))
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def version_text(version) -> str | None:
+    return ".".join(str(part) for part in version) if version else None
+
+
 def windows_codex_installation() -> Path | None:
     """Find existing user installations when Explorer did not inherit the IDE's PATH."""
     home = Path.home()
@@ -191,6 +204,19 @@ class CodexAdapter:
     def command(self) -> list[str]:
         return executable_command(self.settings.codex_executable)
 
+    def check_version(self) -> None:
+        """Stop with ``codex_version`` when the installed Codex is older than the model needs (MODEL_MINIMUM_CLI); its
+        own refusal would arrive as an unnamed ``codex_failed``. A version that cannot be read stops nothing."""
+        minimum = MODEL_MINIMUM_CLI.get(self.settings.codex_model)
+        if minimum is None:
+            return
+        result = run_process(self.command() + ["--version"], timeout=20, env=subscription_environment())
+        version = parse_version(result.stdout) if result.returncode == 0 else None
+        if version is not None and version < minimum:
+            raise AppError(f"Codex {version_text(version)} ist älter als die für {self.settings.codex_model} nötige Version "
+                           f"{version_text(minimum)}. Codex aktualisieren, zum Beispiel mit "
+                           "'npm install -g @openai/codex@latest'.", code="codex_version", status="blocked")
+
     def check_login(self) -> str:
         result = run_process(self.command() + ["login", "status"], timeout=20,
                              env=subscription_environment())
@@ -205,6 +231,7 @@ class CodexAdapter:
 
     def structured(self, prompt: str, output_type, directory: Path, *,
                    prompt_version: str, search: bool = False) -> tuple[object, dict]:
+        self.check_version()
         self.check_login()
         directory.mkdir(parents=True, exist_ok=True)
         schema_file = directory / "output_schema.json"

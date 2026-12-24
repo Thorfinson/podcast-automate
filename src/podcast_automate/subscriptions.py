@@ -45,7 +45,8 @@ REASON_LABELS = {
     "usage_not_allowed": "Nutzung derzeit nicht erlaubt", "weekly_limit": "Wochenlimit",
     "opus_limit": "Opus-Limit", "session_limit": "Sitzungslimit", "unclear_limit": "Limit",
     "five_hour": "5-Stunden-Fenster", "seven_day": "Wochenfenster", "unsupported_version": "CLI zu alt",
-    "claude_version": "CLI zu alt", "unsupported_claude_launcher": "CLI nicht startbar",
+    "claude_version": "CLI zu alt", "codex_version": "CLI zu alt",
+    "unsupported_claude_launcher": "CLI nicht startbar",
     "unsupported_codex_launcher": "CLI nicht startbar",
 }
 _refresh = threading.Lock()
@@ -341,7 +342,7 @@ def unavailable_state(provider, *, clock=time.time) -> dict | None:
 
 
 # The reasons of an unavailability note that a login check verifies itself (installed, logged in with the
-# subscription); a CLI too old for one model (claude_version) is not among them, the login check knows no model.
+# subscription); a CLI too old for one model (claude_version, codex_version) is not among them, the login check knows no model.
 LOGIN_REASONS = frozenset({"authentication_required", "subscription_required", "claude_missing", "codex_missing",
                            "missing_executable"})
 

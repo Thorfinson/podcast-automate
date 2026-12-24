@@ -2,7 +2,7 @@
 title: Operations
 doc_type: operations
 status: current
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-24
 covers:
   - scripts/setup.sh
   - scripts/setup-ffmpeg.ps1
@@ -138,9 +138,10 @@ claude --version
 codex --version
 ```
 
-`claude --version` must show **2.1.293 or newer** for the default Claude model, Haiku 5.5; every Claude call needs at
-least 2.1.280 and Sonnet 5.5 2.1.284 (`claude_code.MINIMUM_CLI_VERSION`, `MODEL_MINIMUM_CLI`;
-[Providers and models](PRODUCT.md#providers-and-models)). `claude update` brings it up to date. The logins follow in
+`claude --version` must show **2.1.354 or newer**: the story agent, which writes every script, runs on Opus 5.6. For
+research alone the default Claude model, Haiku 5.5, needs 2.1.293. `codex --version` must show **0.177.0 or newer** for
+the default Codex model, GPT-6.3 Astra ([versions per model](PRODUCT.md#models-and-levels-per-provider)).
+`claude update` and `npm install -g @openai/codex@latest` bring them up to date. The logins follow in
 [Codex](#codex) and [Claude Code](#claude-code), or, without a subscription,
 [Claude on your Anthropic API key](#claude-on-your-anthropic-api-key). Where the Studio looks for both programs:
 [Where the CLIs are found](#where-the-clis-are-found).
@@ -186,7 +187,8 @@ claude auth status --json
 ```
 
 The adapter is verified against Claude Code 2.1.92 (2026-09-19), 2.1.283 (2026-09-26) and 2.1.284 (2026-09-29),
-and its Haiku 5.5 entries against the model catalog of 2.1.293 (2026-10-07) (`claude_code.py`). Minimum CLI version per model: [Providers and models](PRODUCT.md#providers-and-models).
+its Haiku 5.5 entries against the model catalog of 2.1.293 (2026-10-07), and its options against 2.1.358 (2026-12-24)
+(`claude_code.py`). Minimum CLI version per model: [Providers and models](PRODUCT.md#providers-and-models).
 
 ### Claude on your Anthropic API key
 
@@ -202,8 +204,8 @@ research included, is billed to your Anthropic account:
    `research_limits.cost_usd` in `project.yaml` outside a Studio workspace. A billed run without one does not start.
    What a run and a whole series cost: [Money limit](BUSINESS_LOGIC.md#money-limit).
 4. Choose one of the three presets "Haiku 5.5 · xhigh · Anthropic API key" („Haiku 5.5 · xhigh · Anthropic-API-Key“),
-   "Sonnet 5.5 · high · Anthropic API key" („Sonnet 5.5 · high · Anthropic-API-Key“) or "Opus 5.5 · high · Anthropic
-   API key" („Opus 5.5 · high · Anthropic-API-Key“) on the settings page, or `--backend claude_api` on the command line
+   "Sonnet 5.6 · high · Anthropic API key" („Sonnet 5.6 · high · Anthropic-API-Key“) or "Opus 5.6 · high · Anthropic
+   API key" („Opus 5.6 · high · Anthropic-API-Key“) on the settings page, or `--backend claude_api` on the command line
    (Haiku 5.5 at `xhigh` unless `--model` and `--reasoning-effort` say otherwise; why: D-166).
 
 ```powershell

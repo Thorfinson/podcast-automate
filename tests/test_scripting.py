@@ -1287,6 +1287,15 @@ class ScriptingTests(fixtures.ScriptProjectCase):
             run = run_script(self.root)
             self.assertEqual((run.status, run.stages["planning"].error.code), ("blocked", "authentication_required"))
             self.assertEqual(self.calls, [])
+        # A Claude Code older than the agent's model needs stops there too: Opus 5.6 came with 2.1.354 (2026-12-24).
+        old = self.root.parent / "old_cli"
+        old.mkdir()
+        outdated = agent_variant(old, 'print("2.1.357 (Claude Code)")', 'print("2.1.353 (Claude Code)")', example_script())
+        with patch("podcast_automate.claude_code.claude_command", return_value=outdated), \
+                patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=self.model):
+            run = run_script(self.root, resume=True)
+            self.assertEqual((run.status, run.stages["planning"].error.code), ("blocked", "claude_version"))
+            self.assertEqual(self.calls, [])
         # Logged in again, the same run goes on; a run that has written its episode no longer asks.
         with patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=self.model):
             self.assertEqual(run_script(self.root, resume=True).status, "completed")

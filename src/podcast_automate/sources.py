@@ -33,7 +33,7 @@ MAX_BOOK_TEXT = 6_000_000
 # The parser that reads new imports. A bump never changes text something is bound to: a run with a question ledger and a
 # completed run keep their stored sections (D-213), and a starting library's document of an older parser is read again
 # from its stored raw file only when a new search picks it (adopt_from_library).
-EXTRACTION_VERSION = "sources.v3-pages"
+EXTRACTION_VERSION = "sources.v4-page-numbers"
 # Parsing untrusted PDFs happens in a child process with a wall-clock limit (see pdf_text).
 PDF_TIMEOUT_SECONDS = 120
 # A whole book the editor provided (provided_works) is read with pdf_text's book limits and more time.

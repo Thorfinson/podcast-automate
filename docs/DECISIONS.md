@@ -2,7 +2,7 @@
 title: Decisions
 doc_type: decisions
 status: current
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-24
 ---
 
 # Decisions
@@ -350,6 +350,8 @@ the review-loop plan on 2026-10-04 gave it to one of its implementation details,
 | D-286 | 2026-12-23 | The offline evidence eval (`evals/research_evidence`) runs in the Python suite (`test_evals`). When a rule moves one of its cases, the corpus gets a new version with the reason, never a silent relabel. | It had been red unnoticed since partly supported findings pass. | accepted |
 | D-287 | 2026-12-23 | Amends D-209: a release tag must name a commit on `main`, and the release lints as CI does and builds with pinned `build` and `twine` (the `release` extra). | Only the tag was checked against the version, and the shipped wheel was built with whatever tools were newest that day. | accepted |
 | D-289 | 2026-12-24 | The lower bound of `pypdf` moves with its security releases (now 7.4.2, the newest); the other runtime dependencies keep wide ranges. The process that reads a PDF ends itself above 2 GB of memory (`pdf_text.MAX_MEMORY`, reason `too_much_memory`). | Research reads PDFs from anywhere on the web, and an installation that is only updated keeps an old `pypdf` as long as the range allows it. 7.x closes a dozen published holes of 6.18.1, but CVE-2026-156183 is open in 7.4.2 too: a crafted PDF of 54 KB took 3.1 GB, while the largest stored PDFs measured stayed below 300 MB. In 48 stored PDFs 7.4.2 broke fewer words apart in 34 and more in none. | accepted |
+| D-290 | 2026-12-24 | The PDF reader leaves out a page's printed number (`pdf_text.without_page_numbers`): a number at the page's edge that rises with the PDF's pages at the same place. The parser version becomes `sources.v4-page-numbers`; finished research keeps its text (D-213). | Joined to the page's first sentence a page number reads as a figure: a finding of November 2026 gave 423 studies where the source says "two-thirds of these studies". 348 of 415 stored PDFs carried such numbers; the 423 is the only one that became a finding, and no episode says it. | accepted |
+| D-291 | 2026-12-24 | The newest Opus, Sonnet and Astra take the place of the versions before: the story agent and the research advisor run on Opus 5.6 at `xhigh`, the presets name Opus 5.6, Sonnet 5.6 and GPT-6.3 Astra at the same levels as before, and GPT-6.3 Astra is the Codex default (`text_settings.DEFAULT_CODEX_MODEL`). Haiku 5.5 stays the Claude default (D-166). Runs and settings that saved an older version keep it, at its family's level after a switch (`text_settings.preset_level`). Opus 5.6 and Sonnet 5.6 need Claude Code 2.1.354, which the story agent now checks before the run's first paid call; GPT-6.3 Astra needs Codex 0.177.0, else the call stops with `codex_version`. | The user's choice of 2026-12-24. The 5.6 models cost per token what the 5.5 models do, and GPT-6.3 Astra a fifth less than GPT-6 Astra on OpenRouter (8 and 40 instead of 10 and 50 USD per million tokens). An outdated Claude Code would have failed only at the first session, after the outline and the story material were paid for. No call has run on them yet (V-85). | accepted |
 
 ## Open questions
 
