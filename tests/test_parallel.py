@@ -633,7 +633,7 @@ class StudioParallelTests(unittest.TestCase):
         result = self.app.detail("example")
         self.assertEqual(read_yaml(self.root / "project.yaml")["topic"], "Changed")
         self.assertEqual((result["execution"], result["audio_settings"]), (detail["execution"], detail["audio_settings"]))
-        self.assertEqual((result["text"]["model"], result["text"]["reasoning_effort"]), ("gpt-6-astra", "xhigh"),
+        self.assertEqual((result["text"]["model"], result["text"]["reasoning_effort"]), ("gpt-6.3-astra", "xhigh"),
                          "the saved choice, with the provider's defaults written out")
         self.assertTrue(result["proposal_applied"])
         self.assertFalse((self.root / "studio/job.json").exists())

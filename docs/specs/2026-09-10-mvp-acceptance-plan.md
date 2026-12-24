@@ -117,8 +117,8 @@ review and the listening review are in the verification list as V-3, V-4 and V-1
 
 ## Verification list
 
-V-IDs are global across all plans in `docs/specs/`: a new item in any plan takes the next free number (V-85 on
-2026-12-23), and an ID never names two items. The other plans hold V-10 to V-15, V-54 to V-80 and V-82; a
+V-IDs are global across all plans in `docs/specs/`: a new item in any plan takes the next free number (V-86 on
+2026-12-24), and an ID never names two items. The other plans hold V-10 to V-15, V-54 to V-80 and V-82; a
 plan marked `done` keeps its open checks in its own list.
 
 | ID | What to verify | How | Relevant for | Status |
@@ -173,6 +173,7 @@ plan marked `done` keeps its open checks in its own list.
 | V-81 | ElevenLabs' stored `voice_segments` carry `voice_id` and `dialogue_input_index`, so an old take of a passage in which a host only reacts is adopted without a request (2026-11-14); otherwise each such passage is recorded once more. | Record again an ElevenLabs episode recorded before 2026-11-14 and count the passages requested against those adopted; read one passage record's `voice_segments`. | [ElevenLabs](../AUDIO.md#passages-and-the-reading) | open |
 | V-83 | Claude Haiku 5.5's real money per call, to replace the value assumed for it in `cost_estimate` (Sonnet 5.5's, `cost_estimate.BOUNDED_BY`; D-234). | Run one research and one script run with Haiku 5.5 and take the mean `reported_cost_usd` per call by run kind into `cost_estimate.DEFAULT_USD_PER_CALL`. | [Money limit](../BUSINESS_LOGIC.md#money-limit) | open |
 | V-84 | The release workflow as changed on 2026-12-23: the pinned `build` and `twine` install and build, the lint step passes, and a tag on a commit that is not on `main` is refused. | Run the workflow's dry run on `main` (builds, lints and tests, no tag check); the tag check shows at the next release: its log names the step "Check that the tagged commit is on main". | [Release a version](../OPERATIONS.md#release-a-version) | open |
+| V-85 | The models of D-291 in real runs: a story agent's session on Opus 5.6 ends with a passed draft in the usual time and for the usual money (median 23.1 USD), a Sonnet 5.6 call answers in the strict format, a GPT-6.3 Astra call runs on a paid ChatGPT plan; and the real money per call of Opus 5.6 and Sonnet 5.6, which count at the 5.5 models' values until then (`cost_estimate.BOUNDED_BY`). | Write the next episode, read its session's `metadata.json` (model, cost) and compare its critique scores with the last episodes'; after a completed research and script run on Sonnet 5.6 take the mean `reported_cost_usd` per call by run kind into `cost_estimate.DEFAULT_USD_PER_CALL`. | [Providers and models](../PRODUCT.md#providers-and-models) | open |
 
 ## Sources
 

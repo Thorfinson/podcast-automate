@@ -627,14 +627,14 @@ async function playSample(voice, language, provider="openrouter_gemini_tts") {
   try{await player.play();syncPlayButtons();}catch{throw new Error(tp("sample.play_failed"));}
 }
 function defaultTextChoice(provider="codex_cli") {
-  return provider==="codex_cli"?{provider,model:"gpt-6-astra",reasoning_effort:"xhigh",max_output_tokens:32768}:
+  return provider==="codex_cli"?{provider,model:"gpt-6.3-astra",reasoning_effort:"xhigh",max_output_tokens:32768}:
     {provider,model:"",reasoning_effort:null,max_output_tokens:32768};
 }
 const providerLabels=Object.fromEntries(["codex_cli","claude_code","openrouter","claude_api","auto"].map(id=>[id,tp(`provider.label.${id}`)]));
 const providerNames=Object.fromEntries(["codex_cli","claude_code","openrouter","claude_api"].map(id=>[id,tp(`provider.name.${id}`)]));
 // The automatic choice's two candidates; a shared level (e.g. high) replaces both catalog levels.
 function autoCandidates(effort=null) {
-  const catalog=boot.text_catalog?.auto_candidates||{codex_cli:{model:"gpt-6-astra",reasoning_effort:"xhigh"},claude_code:{model:"claude-haiku-5-5",reasoning_effort:"xhigh"}};
+  const catalog=boot.text_catalog?.auto_candidates||{codex_cli:{model:"gpt-6.3-astra",reasoning_effort:"xhigh"},claude_code:{model:"claude-haiku-5-5",reasoning_effort:"xhigh"}};
   return effort?{codex_cli:{...catalog.codex_cli,reasoning_effort:effort},claude_code:{...catalog.claude_code,reasoning_effort:effort}}:catalog;
 }
 // A preset matches a choice; the automatic ones differ only in their shared level, so that level must match exactly.
@@ -2867,6 +2867,7 @@ const STOP_RULES={
   codex_missing:rule("codex_missing","fix",{actions:["check"]}),
   claude_missing:rule("claude_missing","fix",{actions:["check"]}),
   claude_version:rule("claude_version","fix",{actions:["check"]}),
+  codex_version:rule("codex_version","fix",{actions:["check"]}),
   openrouter_key_required:rule("openrouter_key_required","fix",{actions:["key"]}),
   anthropic_key_required:rule("anthropic_key_required","fix",{actions:["anthropic_key"]}),
   anthropic_authentication:rule("anthropic_authentication","fix",{actions:["anthropic_key"]}),

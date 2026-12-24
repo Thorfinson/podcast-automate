@@ -33,7 +33,8 @@ SESSION_FLOOR_USD = 16.0
 # The prompt versions of a session's rows and receipts from before they carried ``session``.
 SESSION_PROMPT = "story_agent."
 # OpenRouter names the same models in its own namespace.
-MODEL_ALIASES = {"anthropic/claude-sonnet-5.5": "claude-sonnet-5-5", "anthropic/claude-opus-5.5": "claude-opus-5-5"}
+MODEL_ALIASES = {"anthropic/claude-sonnet-5.5": "claude-sonnet-5-5", "anthropic/claude-opus-5.5": "claude-opus-5-5",
+                 "anthropic/claude-sonnet-5.6": "claude-sonnet-5-6", "anthropic/claude-opus-5.6": "claude-opus-5-6"}
 # A run's own mean decides once this many of its calls were priced.
 MIN_PRICED_CALLS = 10
 
@@ -47,14 +48,17 @@ def table_usd(kind, model):
     return DEFAULT_USD_PER_CALL.get((kind, canonical(model)))
 
 
-# Models the table does not know, valued at a measured model that bounds them from above. Haiku 5.5's tokens cost a
-# twentieth of Sonnet 5.5's (CLI 2.1.293's catalog, D-166), so Sonnet 5.5's measured value per call holds unless a Haiku
-# call used twenty times the tokens; no Haiku run had been priced when this was written (2026-11-15).
-BOUNDED_BY = {"claude-haiku-5-5": "claude-sonnet-5-5"}
+# Models the table does not know, valued at a measured model. Haiku 5.5's tokens cost a twentieth of Sonnet 5.5's (CLI
+# 2.1.293's catalog, D-166), so Sonnet 5.5's measured value per call bounds it from above unless a Haiku call used
+# twenty times the tokens; no Haiku run had been priced when this was written (2026-11-15). Sonnet 5.6 and Opus 5.6
+# cost per token what the 5.5 models do (2026-12-24), so those stand for them until a run has measured them: an
+# estimate, no bound, since how many tokens they use is not known yet.
+BOUNDED_BY = {"claude-haiku-5-5": "claude-sonnet-5-5", "claude-sonnet-5-6": "claude-sonnet-5-5",
+              "claude-opus-5-6": "claude-opus-5-5"}
 
 
 def assumed_usd(kind, model):
-    """The money per call assumed for a billable model without a measurement: the value of the model that bounds it
+    """The money per call assumed for a billable model without a measurement: the value of the model it is valued at
     (BOUNDED_BY), else the highest measured value of the run kind (Opus 5.5's), a high estimate for Opus 5 and the
     OpenRouter models other than Claude's. Never None and never 0 (review 2026-11-14: such models counted at 0 USD).
     ``kind=None`` takes the highest value of every kind."""

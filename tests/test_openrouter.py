@@ -126,9 +126,9 @@ class OpenRouterTests(unittest.TestCase):
         self.assertNotIn(KEY, str(caught.exception))
 
     def test_requested_models_keep_exact_ids_and_deepseek_max_in_schema_requests(self):
-        # The four OpenRouter text models the Studio offers since 2026-10-03, at their preset levels.
-        for model, effort in (("openai/gpt-6-astra", "xhigh"), ("anthropic/claude-opus-5.5", "medium"),
-                              ("anthropic/claude-sonnet-5.5", "high"), ("deepseek/deepseek-v4.1-flash", "max")):
+        # The four OpenRouter text models the Studio offers (since 2026-12-24 in these versions), at their preset levels.
+        for model, effort in (("openai/gpt-6.3-astra", "xhigh"), ("anthropic/claude-opus-5.6", "medium"),
+                              ("anthropic/claude-sonnet-5.6", "high"), ("deepseek/deepseek-v4.1-flash", "max")):
             with self.subTest(model=model):
                 self.adapter = OpenRouterAdapter(RuntimeSettings(), model=model, api_key=KEY, reasoning_effort=effort)
                 _, metadata = self.call(envelope(model=model))

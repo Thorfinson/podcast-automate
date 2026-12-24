@@ -58,7 +58,7 @@ REPEATED_ONCE = {"stall": "stall_retry.json", "claude_structured_output": "forma
 # failed turn's output is lost either way, so the call loses nothing by moving. A failed Claude turn
 # (``claude_failed``) moves to Codex alike since D-155 (2026-09-30/10-01: two such stops waited for a resume by hand).
 UNAVAILABLE_CODES = frozenset({"authentication_required", "subscription_required", "claude_version", "claude_missing",
-                               "codex_missing", "missing_executable", "unsupported_claude_launcher",
+                               "codex_version", "codex_missing", "missing_executable", "unsupported_claude_launcher",
                                "unsupported_codex_launcher", "codex_failed", "claude_failed"})
 
 

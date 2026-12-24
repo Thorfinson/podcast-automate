@@ -155,7 +155,7 @@ class OutlineGateTests(fixtures.ScriptProjectCase):
     def test_worker_uses_selected_model_for_assistant_and_initial_research(self):
         from podcast_automate.studio import TextChoice
         selection = {"provider": "codex_cli", "model": "gpt-5.6-sol", "reasoning_effort": "high"}
-        self.assertEqual(TextChoice().kwargs()["model"], "gpt-6-astra")
+        self.assertEqual(TextChoice().kwargs()["model"], "gpt-6.3-astra")
         self.assertEqual(TextChoice().kwargs()["reasoning_effort"], "xhigh")
         with patch("podcast_automate.studio_worker.run_research") as research:
             research.return_value.model_dump.return_value = {"status": "pending"}
@@ -1014,7 +1014,7 @@ class StudioHttpTests(unittest.TestCase):
     def test_model_selection_roundtrips_and_invalid_effort_never_changes_saved_settings(self):
         bootstrap = json.loads(self.request("/api/bootstrap")[1])
         self.assertTrue(bootstrap["capabilities"]["text_reasoning_selection"])
-        self.assertIn("gpt-6-astra", bootstrap["text_catalog"]["codex_models"])
+        self.assertLessEqual({"gpt-6.3-astra", "gpt-6-astra"}, set(bootstrap["text_catalog"]["codex_models"]))
         detail = json.loads(self.request("/api/projects/example")[1])
         data = {"config": detail["config"], "config_hash": detail["config_hash"],
                 "text": {"provider": "codex_cli", "model": "gpt-6-astra", "reasoning_effort": "xhigh"}}

@@ -37,7 +37,8 @@ from .script_checks import quotation_errors, validate_script, word_budget, word_
 from .script_models import EpisodePlan, ScenePlan
 from .storage import digest, file_hash, read_optional_json, write_json
 
-AGENT_MODEL = "claude-opus-5-5"
+# Opus 5.6 since 2026-12-24 (the user's choice, D-291); Opus 5.5 wrote every episode before.
+AGENT_MODEL = "claude-opus-5-6"
 AGENT_EFFORT = "xhigh"
 CRITIQUES = 4
 # A revision changes what its feedback asks; the editor reads it at most this often.
@@ -160,16 +161,20 @@ def session_settings(folder: Path) -> str:
     return json.dumps({"permissions": {"deny": [f"Edit({rule_path(path)}/**)" for path in paths]}})
 
 
-def restricted_mode(command: list[str]) -> bool:
-    """Whether this Claude Code has ``--restricted`` (RESTRICTED_CLI). Without it, or when its version cannot be read,
-    the session runs with the rules of allowed_tools and session_settings alone."""
+def installed_cli(command: list[str]) -> tuple[int, int, int] | None:
+    """The version of this Claude Code, or None when it cannot be read."""
     from .claude_code import claude_environment, parse_version
     from .process import run_process
     try:
         result = run_process([*command, "--version"], timeout=20, env=claude_environment())
     except (AppError, OSError, subprocess.SubprocessError):
-        return False
-    version = parse_version(result.stdout) if result.returncode == 0 else None
+        return None
+    return parse_version(result.stdout) if result.returncode == 0 else None
+
+
+def restricted_mode(version: tuple[int, int, int] | None) -> bool:
+    """Whether a Claude Code of this version has ``--restricted`` (RESTRICTED_CLI). Without it, or when the version
+    cannot be read, the session runs with the rules of allowed_tools and session_settings alone."""
     return version is not None and version >= RESTRICTED_CLI
 
 
@@ -958,12 +963,24 @@ def session_access(pipeline, command) -> tuple[bool, dict]:
 
 
 def require_writer(pipeline) -> None:
-    """Stop now if the story agent could not start: Claude Code is missing, or its login or the run's Anthropic key
-    (claude_command, session_access). Asked before a stage's first paid call (ScriptRun.check_writer). 2026-12-23
-    review: a run whose other calls go to Codex or OpenRouter paid for its plan, its story material and its orientation
-    before the first session said that Claude is not there."""
+    """Stop now if the story agent could not start: Claude Code, its login or the run's Anthropic key is missing, or
+    Claude Code is too old for AGENT_MODEL (claude_command, writer_cli, session_access). Asked before a stage's first paid call
+    (ScriptRun.check_writer). 2026-12-23 review: a run whose other calls go to Codex or OpenRouter paid for its plan,
+    its story material and its orientation before the first session said that Claude is not there."""
     from .claude_code import claude_command
-    session_access(pipeline, claude_command())
+    command = claude_command()
+    writer_cli(command)
+    session_access(pipeline, command)
+
+
+def writer_cli(command: list[str]) -> tuple[int, int, int] | None:
+    """The installed version, None when it cannot be read; a Claude Code too old for AGENT_MODEL stops with
+    ``claude_version``. An ordinary call checks its own model (ClaudeCodeAdapter.cli_version); no session did."""
+    from .claude_code import require_cli
+    version = installed_cli(command)
+    if version is not None:
+        require_cli(version, AGENT_MODEL)
+    return version
 
 
 def session_failure(answer: dict, returncode: int | None, stderr: str, billed: bool,
@@ -999,8 +1016,8 @@ def run_agent(pipeline, folder: Path, timeout: float = SESSION_TIMEOUT, context:
     from .provider_pool import bill
     from .research import refund_call, reserve_call, session_money, settle_call
     command = claude_command()
+    restricted = restricted_mode(writer_cli(command))
     billed, environment = session_access(pipeline, command)
-    restricted = restricted_mode(command)
     rated = rated if rated is not None else rated_drafts(folder)
     limits = pipeline.limits()
     number = reserve_call(pipeline.work, limits, search=False, billed=billed)

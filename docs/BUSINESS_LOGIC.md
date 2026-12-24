@@ -2,7 +2,7 @@
 title: Business logic
 doc_type: business-logic
 status: current
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-24
 covers:
   - src/podcast_automate/provider_pool.py
   - src/podcast_automate/subscriptions.py
@@ -80,14 +80,14 @@ Presets, default models and minimum CLI versions: [PRODUCT](PRODUCT.md#providers
 
 ### Fixed providers and the rule `auto`
 
-- A fixed choice (Haiku 5.5, Sonnet 5.5, Opus 5.5, Astra, an OpenRouter model, Claude on the API key) never switches, stops even
+- A fixed choice (Haiku 5.5, Sonnet 5.6, Opus 5.6, Astra, an OpenRouter model, Claude on the API key) never switches, stops even
   on an unusable subscription and never queries quotas for the rule.
 - **Automatic** („Automatisch“) is the preset of new Studio projects (`--backend auto`); without `--backend` the CLI
   uses `codex_cli`.
 - Under `auto` the provider is chosen before every model call, because quota changes during a run: Claude
   (`text_settings.AUTO_PREFERENCE = "claude_code"`) with Haiku 5.5 at `xhigh` over the Claude subscription while
   no Claude block is noted (`text_settings.DEFAULT_CLAUDE_MODEL`, `DEFAULT_CLAUDE_EFFORT`; why: D-166), then Codex
-  with GPT-6 Astra at `xhigh` (both catalog defaults). Only when both are out
+  with GPT-6.3 Astra at `xhigh` (both catalog defaults). Only when both are out
   does the job pause, until the earliest reset. Runs saved before 2026-09-26 with Codex first keep that order on
   resume.
 - Under `auto` a prompt larger than Claude's context limit goes to Codex.
@@ -98,8 +98,8 @@ Presets, default models and minimum CLI versions: [PRODUCT](PRODUCT.md#providers
 
 `claude_api` runs the Claude Code CLI on your Anthropic API key instead of the claude.ai login; every call is billed
 to your Anthropic account (presets "Haiku 5.5 · xhigh · Anthropic API key" („Haiku 5.5 · xhigh · Anthropic-API-Key“),
-"Sonnet 5.5 · high · Anthropic API key" („Sonnet 5.5 · high · Anthropic-API-Key“) and "Opus 5.5 · high · Anthropic API
-key" („Opus 5.5 · high · Anthropic-API-Key“); without a model of its own Haiku 5.5 at `xhigh`, as on the subscription).
+"Sonnet 5.6 · high · Anthropic API key" („Sonnet 5.6 · high · Anthropic-API-Key“) and "Opus 5.6 · high · Anthropic API
+key" („Opus 5.6 · high · Anthropic-API-Key“); without a model of its own Haiku 5.5 at `xhigh`, as on the subscription).
 It is its own provider, so no rule written for the subscription `claude_code` applies to it (why: D-145):
 
 - It is always a fixed choice: never a candidate of `auto`, never chosen automatically, and a switch to it is
@@ -119,7 +119,7 @@ It is its own provider, so no rule written for the subscription `claude_code` ap
   stop the run `blocked`. `claude_budget_cap` ends one call at `claude_code.MAX_BUDGET_USD` (12 USD), which on the key
   is money spent, not an equivalent value.
 - The status brief is off for such a run (why: D-149), and the research advisor keeps the run's own model instead of
-  Opus 5.5 at `xhigh` ([Advisor](RESEARCH.md#advisor)).
+  Opus 5.6 at `xhigh` ([Advisor](RESEARCH.md#advisor)).
 - Codex on an OpenAI API key is not offered; OpenAI models are available through OpenRouter (why: D-150).
 
 ### Quota: what counts as "limit reached"
@@ -151,7 +151,7 @@ It is its own provider, so no rule written for the subscription `claude_code` ap
   failure does, and the rule passes the failed one over for ten minutes (`subscriptions.UNAVAILABLE_SECONDS`, 600 s,
   as long as a cached login is trusted). For a login reason (`subscriptions.LOGIN_REASONS`) it re-checks the login at
   every choice, so a new login such as `claude auth login` counts at once. (why: D-026)
-- A note for a reason other than the login (`claude_failed`, `codex_failed`, `claude_version`, a launcher error) is
+- A note for a reason other than the login (`claude_failed`, `codex_failed`, `claude_version`, `codex_version`, a launcher error) is
   written only once the other subscription has taken the call over (`provider_pool.AdapterPool.failover`); a login
   reason is noted at once. Until 14 November 2026 one transient failure with nothing to move to blocked every
   automatic job of the computer for ten minutes. (why: D-235)
@@ -198,7 +198,7 @@ starts (Studio setting **Web search** („Websuche“), `--web-search model|perp
 
 - The text provider choice is fixed when a script or research run starts (`script_request.json`,
   `research_request.json`) and is part of its inputs; for `auto` both candidates (`claude-haiku-5-5`/`xhigh`,
-  `gpt-6-astra`/`xhigh`) and the first choice (`prefer: claude_code`) are stored.
+  `gpt-6.3-astra`/`xhigh`) and the first choice (`prefer: claude_code`) are stored.
 - Resume uses the stored choice: a different `--backend` or candidate list is refused as a changed input. Changes
   apply to new runs; the only exception is an explicit switch (next section).
 - The web search is part of the same saved selection: `web_search: perplexity` with the search adapter's version
@@ -222,7 +222,7 @@ on the command line with
 - **Claude, else Astra** (`claude`) and **Astra, else Claude** (`astra`): the subscription asked first answers until
   its quota is spent, then the other takes over.
 - **Only Claude** (`claude-only`) and **only Astra** (`astra-only`): the job stays on one subscription; only Claude may
-  name its model (`--switch-model`, Studio: the Claude model list), such as Sonnet 5.5 (D-170).
+  name its model (`--switch-model`, Studio: the Claude model list), such as Sonnet 5.6 (D-170).
 - **OpenRouter** (`openrouter`): one model from the list (`--switch-model`), paid per call, with the key; web searches
   stay on the subscriptions, because OpenRouter has no search tools, unless the run searches through Perplexity.
 - **Claude on the Anthropic API key** (`claude-api`): Claude on your key, Haiku 5.5 or a Claude model given with
@@ -232,8 +232,9 @@ Rules of a switch (why: D-024):
 
 - Astra works over the Codex subscription at `xhigh`; Claude, on the subscription or the key, at `xhigh` with the
   catalog default Haiku 5.5 (D-166), even when the job started with Opus. A Claude model the switch names (only
-  Claude or the key) works at its preset's level: on the subscription Sonnet 5.5 at `high`, Haiku 5.5 and Opus 5.5 at
-  `xhigh`; on the key Sonnet 5.5 and Opus 5.5 at `high` (`run_budget.approve_text_switch`, D-170).
+  Claude or the key) works at its preset's level: on the subscription Sonnet 5.6 at `high`, Haiku 5.5 and Opus 5.6 at
+  `xhigh`; on the key Sonnet 5.6 and Opus 5.6 at `high` (`run_budget.approve_text_switch`, D-170). An older version of
+  a model has no preset and works at its family's level, Sonnet 5.5 at `high` (`text_settings.preset_level`, D-291).
 - A switch to a billed provider (OpenRouter, `claude-api`) needs the run's [money limit](#money-limit): `--cost-usd`
   (Studio: the cost field next to the choice) sets it with the switch; without one the switch is refused with
   `cost_limit_required`.
@@ -414,7 +415,9 @@ USD (why: D-146, D-148, D-151):
   `budget.json` gets none of these keys.
 - **No billable model counts at 0 USD** (why: D-234). A model the table below does not measure is valued high
   (`cost_estimate.assumed_usd`): Haiku 5.5 at Sonnet 5.5's value, an upper bound, since its tokens cost a twentieth of
-  Sonnet's and no Haiku call has been priced yet (`cost_estimate.BOUNDED_BY`; see V-83); every other unmeasured model
+  Sonnet's and no Haiku call has been priced yet (`cost_estimate.BOUNDED_BY`; see V-83); Sonnet 5.6 and Opus 5.6 at the
+  value of their 5.5 predecessors, whose price per token they share, an estimate until a run has measured them (see
+  V-85); every other unmeasured model
   (Opus 5, Astra, DeepSeek, an unknown one) at the highest measured value of its run kind. An OpenRouter attempt that
   ends by the time limit, a broken connection or an early-ended stream after the request was sent counts at that
   estimate (`billed_unknown`); a connect failure, an HTTP refusal and an error body stay free. Until 14 November 2026

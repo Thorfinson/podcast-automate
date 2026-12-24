@@ -8,12 +8,13 @@ import tempfile
 from pathlib import Path
 
 from .audio import worker_path
-from .claude_code import ClaudeCodeAdapter
+from .claude_code import ClaudeCodeAdapter, minimum_cli, parse_version, version_text
 from .codex import CodexAdapter
 from .errors import AppError
 from .models import RuntimeSettings
 from .process import run_process
 from .speech import VOICES_VERIFIED_ON
+from .story_agent import AGENT_MODEL
 from .subscriptions import describe_snapshot, quota_overview
 from .text_settings import catalog_age
 
@@ -37,15 +38,25 @@ def subscription_checks(settings: RuntimeSettings) -> list[dict]:
     login = claude.get("login") or {}
     detail = (f"claude.ai · {claude.get('plan') or 'subscription'} · Claude Code {login.get('cli_version')}"
               if claude.get("usable") else describe_snapshot("claude_code", claude))
-    return [{"name": "claude_login", "ok": bool(claude.get("usable")), "detail": detail},
+    return [{"name": "claude_login", "ok": bool(claude.get("usable")), "detail": detail,
+             "cli_version": login.get("cli_version")},
             {"name": "subscription_quota", "ok": bool(overview["any_available"]), "detail": " | ".join(overview["lines"])}]
 
 
 def story_writer_check(checks) -> dict:
     """Whether a script can be written: its story agent is a Claude Code session on the Claude subscription, or on the
     Anthropic key of a claude_api run (D-184). Before (review 2026-12-23), an installation with Codex or OpenRouter alone
-    counted as ready, and its script run stopped after the paid research."""
-    ok = any(check["ok"] for check in checks if check["name"] in {"claude_login", "claude_api"})
+    counted as ready, and its script run stopped after the paid research. A Claude Code too old for the agent's model
+    stops there too (story_agent.writer_cli)."""
+    usable = [check for check in checks if check["name"] in {"claude_login", "claude_api"} and check["ok"]]
+    minimum = minimum_cli(AGENT_MODEL)
+    old = next((version for version in (parse_version(check.get("cli_version")) for check in usable)
+                if version is not None and version < minimum), None)
+    if old is not None:
+        return {"name": "story_writer", "ok": False,
+                "detail": f"Claude Code {version_text(old)} is too old to write scripts: {AGENT_MODEL} needs "
+                          f"{version_text(minimum)} or newer. Run 'claude update'."}
+    ok = bool(usable)
     return {"name": "story_writer", "ok": ok,
             "detail": "Claude Code can write scripts" if ok else
             "Scripts are written by Claude Code only: install it and run 'claude auth login' with a Claude subscription, "
@@ -69,7 +80,7 @@ def claude_api_check(settings: RuntimeSettings, key=None) -> dict:
         version = ClaudeCodeAdapter(settings).cli_version()
     except AppError as exc:
         return {"name": "claude_api", "ok": False, "detail": str(exc)}
-    return {"name": "claude_api", "ok": True,
+    return {"name": "claude_api", "ok": True, "cli_version": version,
             "detail": f"Anthropic key present · Claude Code {version}; no billed call yet"}
 
 

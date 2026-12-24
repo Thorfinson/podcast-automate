@@ -752,7 +752,7 @@ def approve_text_switch(root, run_id, choice="claude_first", *, model=None, cost
     runs; the next start reads it."""
     from .provider_pool import text_generation_settings
     from .text_settings import (BILLED_TEXT_PROVIDERS, CLAUDE_MODELS, DEFAULT_CLAUDE_EFFORT, DEFAULT_CLAUDE_MODEL,
-                                DEFAULT_CODEX_MODEL, OPENROUTER_MODELS, TEXT_PRESETS)
+                                DEFAULT_CODEX_MODEL, OPENROUTER_MODELS, preset_level)
     work, manifest = _text_run(root, run_id)
     if choice not in TEXT_SWITCHES:
         raise AppError("Weiter mit Claude, Astra oder OpenRouter wählen.", code="invalid_text_switch")
@@ -762,13 +762,12 @@ def approve_text_switch(root, run_id, choice="claude_first", *, model=None, cost
 
     def claude_choice(provider):
         """The Claude model a switch names (D-170: Orlagau, 2026-10-08, was to continue on Sonnet 5.5 while the
-        workspace default stayed Haiku), at its preset's level; without one the catalog default at xhigh."""
+        workspace default stayed Haiku), at its preset's level (preset_level); without one the catalog default at
+        xhigh."""
         if model is not None and model not in CLAUDE_MODELS:
             raise AppError("Ein Claude-Modell aus der Liste wählen.", code="invalid_text_switch")
         chosen = model or DEFAULT_CLAUDE_MODEL
-        effort = next((p["reasoning_effort"] for p in TEXT_PRESETS if p["provider"] == provider and p["model"] == chosen),
-                      level) if model else level
-        return chosen, effort
+        return chosen, (preset_level(provider, chosen) or level) if model else level
 
     if choice in {"claude_first", "astra_first"}:
         selection = text_generation_settings(config, backend="auto", reasoning_effort=level)
@@ -786,8 +785,8 @@ def approve_text_switch(root, run_id, choice="claude_first", *, model=None, cost
     else:
         if model not in OPENROUTER_MODELS:
             raise AppError("Ein OpenRouter-Modell aus der Liste wählen.", code="invalid_text_switch")
-        effort = next((p["reasoning_effort"] for p in TEXT_PRESETS if p["provider"] == "openrouter" and p["model"] == model), None)
-        selection = text_generation_settings(config, backend="openrouter", model=model, reasoning_effort=effort)
+        selection = text_generation_settings(config, backend="openrouter", model=model,
+                                             reasoning_effort=preset_level("openrouter", model))
     if saved and saved.get("web_search"):
         # The run's web search stays as it started (D-151); only the text model changes.
         selection = {**selection, "web_search": saved["web_search"], "web_search_version": saved.get("web_search_version")}

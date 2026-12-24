@@ -2,7 +2,7 @@
 title: Architecture
 doc_type: architecture
 status: current
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-24
 covers:
   - src/podcast_automate/claude_code.py
   - src/podcast_automate/codex.py
@@ -136,7 +136,7 @@ must be exportable again.
 | Worker process | The Studio server, one per job: `python -m podcast_automate.studio_worker <project>` | Runs one job (conversation, research, script, recording, voice samples) from a request on stdin and keeps the computer awake while it runs. |
 | Status monitor | A worker of a research or script job: `python -m podcast_automate.status_summary` | Writes the status briefs under `runs/<run_id>/status_reports/` ([Progress and telemetry](STUDIO.md#progress-and-telemetry)). |
 | Model CLI | A text adapter, per call | `claude -p …` or an ephemeral `codex app-server` ([Text provider adapters](#text-provider-adapters)); stopped with its whole process tree when the job is stopped. |
-| Story agent session | The script run's `story` stage, per episode | `claude -p` with Opus 5.5 in `runs/<run_id>/story/<episode_id>/`; its four command scripts run `python -m podcast_automate.story_agent <command>`, and the run answers its critique requests while it waits ([Story agent](SCRIPTS.md#story-agent)). |
+| Story agent session | The script run's `story` stage, per episode | `claude -p` with Opus 5.6 in `runs/<run_id>/story/<episode_id>/`; its four command scripts run `python -m podcast_automate.story_agent <command>`, and the run answers its critique requests while it waits ([Story agent](SCRIPTS.md#story-agent)). |
 | PDF parser | Source import: `python -m podcast_automate.pdf_text` | Parses one PDF in its own process, so a hung or crashing parse is one unreadable source. |
 | Qwen worker | Audio stage: `qwen_worker.py` run with `runtime.tts_python` | Synthesises the segments in the separate PyTorch environment, usually `.venv-tts` ([Qwen](AUDIO.md#qwen)). |
 | FFmpeg / ffprobe | Assembly | Mixing, measuring and encoding; found under `tools/ffmpeg/bin` or on `PATH`. |
@@ -217,7 +217,8 @@ usable at all.
 
 `claude_code.ClaudeCodeAdapter`, verified against Claude Code 2.1.92 on 2026-09-19, 2.1.283 with Opus 5.5 on
 2026-09-26 and 2.1.284 with Sonnet 5.5 on 2026-09-29; Haiku 5.5's entries come from the model catalog of 2.1.293
-(2026-10-07), without a real call. The measurements are in the
+(2026-10-07), those of Opus 5.6 and Sonnet 5.6 from Claude Code's changelog and Anthropic's model list (2026-12-24),
+both without a real call (see V-85). The measurements are in the
 [Claude backend plan](specs/2026-09-19-claude-backend-plan.md).
 
 - **Finding the CLI.** The adapter looks on `PATH`, then for `~/.local/bin/claude` (`claude.exe` on Windows). An npm
@@ -232,8 +233,9 @@ usable at all.
   `subscriptions.claude_quota` and the story agent's `session_access` (why: D-236). On the API key there is no login
   check. `claude --version` must reach
   `MINIMUM_CLI_VERSION` (2.1.280) and the model's entry in `MODEL_MINIMUM_CLI` (`claude-sonnet-5-5`: 2.1.284,
-  `claude-haiku-5-5`: 2.1.293), else
-  `claude_version` with the hint `claude update`.
+  `claude-haiku-5-5`: 2.1.293, `claude-opus-5-6` and `claude-sonnet-5-6`: 2.1.354), else
+  `claude_version` with the hint `claude update` (`claude_code.require_cli`). The story agent's sessions make the same
+  check for their model, before the run's first paid call too (`story_agent.writer_cli`).
 - **Invocation.** Per call:
 
   ```
@@ -253,7 +255,7 @@ usable at all.
   apply.
 - **Environment.** It starts from `codex.subscription_environment` and sets `DISABLE_TELEMETRY=1`,
   `DISABLE_ERROR_REPORTING=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `CLAUDE_CODE_MAX_OUTPUT_TOKENS`: 128 000
-  for `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5` (`MODEL_OUTPUT_TOKENS`), else `MAX_OUTPUT_TOKENS`
+  for the 5.5 and 5.6 models (`MODEL_OUTPUT_TOKENS`), else `MAX_OUTPUT_TOKENS`
   (64 000) (why: D-028). `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` keeps your own Claude Code notes out of every call and
   session, and calls and sessions out of them: story sessions had written six files there (review 2026-12-23).
   `CLAUDE_CODE_EFFORT_LEVEL` is dropped, since it outranks `--effort` and the receipts would name another level
@@ -273,7 +275,7 @@ usable at all.
   `credential_in_response`. The subscription path (`claude_code`, `claude_code.v1`) is unchanged.
 - **Checks before the start.** A prompt longer than `prompt_limit(model)` is refused with `prompt_too_large`, neither
   started nor charged: `PROMPT_LIMIT_CHARS` (300 000 characters) for a `BASE_WINDOW_TOKENS` (200 000-token) window,
-  scaled by `CONTEXT_WINDOW_TOKENS` (1 000 000 for Opus 5.5, Sonnet 5.5 and Haiku 5.5, so 1 500 000 characters). The schema
+  scaled by `CONTEXT_WINDOW_TOKENS` (1 000 000 for the 5.5 and 5.6 models, so 1 500 000 characters). The schema
   travels as one command-line argument, and Windows accepts 32 767 characters per command line. Counting the line as
   Windows receives it (every `"` of the schema as `\"`), the adapter refuses a schema over `MAX_SCHEMA_CHARS` (30 000)
   or a line over `MAX_COMMAND_LINE_CHARS` (32 766) with `invalid_output_schema` (why: D-029).
@@ -317,6 +319,8 @@ tests.
   Insiders. An explicit path stays authoritative. An npm shim is run with `node` and
   `node_modules/@openai/codex/bin/codex.js`, else `unsupported_codex_launcher`; a missing CLI stops with
   `codex_missing`.
+- **Version.** For a model listed in `codex.MODEL_MINIMUM_CLI` (`gpt-6.3-astra`: 0.177.0, from Codex's own model list)
+  an older `codex --version` stops with `codex_version` before the call; a version that cannot be read stops nothing.
 - **Login.** `codex login status` must name a ChatGPT login and no API key; otherwise `authentication_required` or
   `subscription_required`.
 - **One ephemeral app server per call.** `codex app-server --listen stdio://`, then JSON-RPC `initialize`,

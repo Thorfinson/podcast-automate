@@ -24,6 +24,14 @@ BOOK_TEXT = 6_000_000
 # pages take more (CVE-2026-156183, open in pypdf 7.4.2, 2026-12-24). The largest real PDFs measured stayed below 300 MB.
 MAX_MEMORY = 2 * 1024**3
 MEMORY_PAUSE = 0.05
+# A printed page number stands within the first or last EDGE_LINES lines of its page, alone or in the running head, at
+# the same place on at least NUMBERED_PAGES of the NEAR_PAGES pages before and after, rising with them.
+EDGE_LINES = 3
+NEAR_PAGES = 6
+NUMBERED_PAGES = 3
+NUMBER_ALONE = re.compile(r"\W{0,3}(?:(?:page|seite|p\.|s\.)\s*)?(\d{1,4})(?:\s*(?:/|\||of|von)\s*\d{1,4})?\W{0,3}", re.I)
+NUMBER_FIRST = re.compile(r"(\d{1,4})(?=\s|[^\W\d_])")
+NUMBER_LAST = re.compile(r"(?<=\s)(?:(?:page|seite)\s+)?(\d{1,4})$", re.I)
 
 
 class UnreadablePdf(ValueError):
@@ -32,6 +40,62 @@ class UnreadablePdf(ValueError):
     def __init__(self, reason: str):
         super().__init__(reason)
         self.reason = reason
+
+
+def edge_numbers(lines: list[str]) -> list[tuple]:
+    """The numbers at a page's edges as (place, alone, line, span, value). The place is counted from the page's top (0, 1,
+    2) or its foot (-1, -2, -3), so a line of a short page may have two."""
+    filled = [index for index, line in enumerate(lines) if line.strip()]
+    places = [*enumerate(filled[:EDGE_LINES]), *((-1 - at, index) for at, index in enumerate(filled[:-EDGE_LINES - 1:-1]))]
+    found = []
+    for place, index in places:
+        line = lines[index].strip()
+        if match := NUMBER_ALONE.fullmatch(line):
+            found.append((place, True, index, match.span(), int(match[1])))
+            continue
+        for match in (NUMBER_FIRST.match(line), NUMBER_LAST.search(line)):
+            if match:
+                found.append((place, False, index, match.span(), int(match[1])))
+    return found
+
+
+def without_page_numbers(texts: list[str]) -> list[str]:
+    """The pages' texts without their printed page numbers. Joined to the page's first sentence such a number reads as a
+    figure of the source: "two-thirds of these" | "423" | "studies confirm" became a finding of 423 studies (2026-11-04).
+    Any other number at a page's edge stays, such as a figure or a table's year: it does not rise by one from page to page
+    at the same place. Per page only the offset (printed number less PDF page) most neighbours share counts. Measured on
+    415 stored PDFs: about 13,500 numbers on 17,992 pages, among them a handful of footnotes' and no figure (D-290)."""
+    pages = [text.splitlines() for text in texts]
+    numbers = [edge_numbers(lines) for lines in pages]
+    holders = {}
+    for page, found in enumerate(numbers):
+        for place, _, _, _, value in found:
+            holders.setdefault((value - page, place), set()).add(page)
+    needed = max(2, min(NUMBERED_PAGES, sum(1 for lines in pages if any(map(str.strip, lines))) - 1))
+
+    def shared(offset, place, page):
+        near = range(page - NEAR_PAGES, page + NEAR_PAGES + 1)
+        return sum(1 for other in holders.get((offset, place), ()) if other != page and other in near)
+    result = list(texts)
+    for page, found in enumerate(numbers):
+        # A number alone on its line may stand elsewhere than on the pages around (a chapter's first page has it at the
+        # foot); one inside a line must stand where theirs does.
+        votes = []
+        for place, alone, index, span, value in found:
+            offset = value - page
+            count = (max(shared(offset, at, page) for at in range(-EDGE_LINES, EDGE_LINES)) if alone
+                     else shared(offset, place, page))
+            if count >= needed:
+                votes.append((count, alone, offset, index, span))
+        if not votes:
+            continue
+        _, alone, offset, index, span = max(votes, key=lambda vote: vote[:2])
+        rows = {row[3]: row[4] for row in votes if row[1] and row[2] == offset} if alone else {index: span}
+        for index, (start, end) in rows.items():
+            line = pages[page][index].strip()
+            pages[page][index] = (line[:start] + line[end:]).strip()
+        result[page] = "\n".join(pages[page])
+    return result
 
 
 def extract_pdf(raw: bytes, *, book: bool = False) -> dict:
@@ -44,13 +108,18 @@ def extract_pdf(raw: bytes, *, book: bool = False) -> dict:
         raise UnreadablePdf("encrypted")
     if len(reader.pages) > max_pages:
         raise UnreadablePdf("too_many_pages")
-    blocks, size = [], 0
+    texts, size = [], 0
+    for page in reader.pages:
+        # A lone surrogate from a broken font map must not poison the JSON or the files written from it.
+        texts.append((page.extract_text() or "").encode("utf-8", "replace").decode("utf-8"))
+        size += len(texts[-1])
+        if size > max_text:
+            raise UnreadablePdf("text_too_large")
+    blocks = []
     coverage = {"pages_total": len(reader.pages), "pages_with_text": 0, "empty_pages": [],
                 "suspected_image_pages": [], "suspected_table_pages": [], "suspected_equation_pages": [],
                 "notes": ["Heuristic coverage only; table structure and equations have not been visually verified."]}
-    for number, page in enumerate(reader.pages, 1):
-        # A lone surrogate from a broken font map must not poison the JSON or the files written from it.
-        text = (page.extract_text() or "").encode("utf-8", "replace").decode("utf-8")
+    for number, text in enumerate(without_page_numbers(texts), 1):
         if text.strip():
             coverage["pages_with_text"] += 1
         else:
@@ -60,9 +129,6 @@ def extract_pdf(raw: bytes, *, book: bool = False) -> dict:
             coverage["suspected_table_pages"].append(number)
         if re.search(r"[=∑∫√]|\b(equation|gleichung)\s*\d", text, re.I):
             coverage["suspected_equation_pages"].append(number)
-        size += len(text)
-        if size > max_text:
-            raise UnreadablePdf("text_too_large")
         blocks.append([text, number])
     metadata = {}
     if reader.metadata:

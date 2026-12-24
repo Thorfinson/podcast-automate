@@ -23,6 +23,8 @@ Why a rule exists is in [DECISIONS](docs/DECISIONS.md).
 
 ### Changed
 
+- 2026-12-24 · Scripts are written by Claude Opus 5.6, and the presets offer Opus 5.6, Sonnet 5.6 and GPT-6.3 Astra. Update the tools first: writing scripts now needs Claude Code 2.1.354 (`claude update`), GPT-6.3 Astra needs Codex 0.177.0 (`npm install -g @openai/codex@latest`) and a paid ChatGPT plan. Saved choices and started runs keep their model: pick the new preset once in the settings (D-291).
+- 2026-12-24 · A Codex too old for the chosen model stops with a clear message, and `pla doctor` says when Claude Code is too old to write scripts (D-291).
 - 2026-12-23 · Dependencies updated: `pypdf` 7.4.2 is now the minimum, with a dozen security fixes and fewer words broken apart in newly read PDFs, so run `pip install -e .` after the update (D-289); the Windows setup installs FFmpeg 9.1.
 - 2026-12-23 · For contributors: Ruff 0.17.8, `build` 1.6.1, `twine` 7.0.0, `uv` 0.14.0 for the Qwen setup, and the newest `setup-node` and `upload-pages-artifact` actions.
 - 2026-12-23 · Projects created with `pla init` choose the subscription automatically, for research too (D-256).
@@ -47,6 +49,7 @@ Why a rule exists is in [DECISIONS](docs/DECISIONS.md).
 
 ### Fixed
 
+- 2026-12-24 · Research: a PDF's printed page numbers no longer end up in the text, where one could be read as a figure of the source ("423 studies"); it applies to newly read PDFs (D-290).
 - 2026-12-24 · Security: a crafted PDF can no longer fill the computer's memory; its reader ends at 2 GB, and the PDF counts as too large (D-289).
 - 2026-12-23 · Audio: after a revision, a spoken form that was set for the old sentence is no longer spoken in place of the new one; the card shows it for checking (D-246).
 - 2026-12-23 · Audio: an approval on the episode's card always speaks the expression shown there; "assemble again with music" keeps the recorded one (D-247).

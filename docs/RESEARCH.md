@@ -2,7 +2,7 @@
 title: Research
 doc_type: business-logic
 status: current
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-24
 covers:
   - src/podcast_automate/research.py
   - src/podcast_automate/question_research.py
@@ -228,7 +228,7 @@ Open points of the [guiding-question assessment](#assessment-of-the-guiding-ques
 
 ### Advisor
 
-Before the run stops for blocked sub-questions, each gets an advisor call (`research_advisor`, prompt `block_advice`, version `block_advice.v2`) at the subscription's deepest level (Opus 5.5 on xhigh, `research_advisor.ADVISOR_MODEL` and `ADVISOR_EFFORT`, when the run uses the Claude subscription; a run on Claude with the API key keeps its own model and level, why: D-145). In parallel mode up to five questions are advised at once.
+Before the run stops for blocked sub-questions, each gets an advisor call (`research_advisor`, prompt `block_advice`, version `block_advice.v2`) on the strongest Claude model (Opus 5.6 on xhigh, `research_advisor.ADVISOR_MODEL` and `ADVISOR_EFFORT`, when the run uses the Claude subscription; a run on Claude with the API key keeps its own model and level, why: D-145). In parallel mode up to five questions are advised at once.
 
 - It reads the unmet criteria, the sources read, the failed downloads, the limits, and every earlier advice on this question with its outcome: which new attempt followed, how it ended and how many new sections it read (`advice_history`).
 - It may search the web itself while search rounds are free. If a question advised at the same time takes the last search round, it advises on without its own search instead of stopping the run for an approval (`search_fallback` on the advice).
@@ -593,11 +593,12 @@ If a verified prerequisite ends with another answer than the one a verified answ
 
 The source stays fully stored within the import limits. For each sub-question the model sees specifically requested sections; the overall review receives all evidence passages of the merged answers and adopted findings, without a read limit. If a synthesis, review or routing still lacks a cited passage, the run stops with `research_context_incomplete` instead of judging without it; a prompt that is too large is rejected by the model adapter with its own limit. The local search is lexical, not a general translation or semantic search; English technical terms help with English sources. The written dossier of older runs limits quotes and paraphrases per source ([Source rights and privacy](SECURITY.md#source-rights-and-privacy)); the assembled dossier holds all verified answers ([Quotes and word limits](#quotes-and-word-limits)).
 
-**What is read from a file** (`sources.EXTRACTION_VERSION`, now `sources.v3-pages`):
+**What is read from a file** (`sources.EXTRACTION_VERSION`, now `sources.v4-page-numbers`):
 
 - **Charset** (`sources.decoded`): a byte order mark, then UTF-8 when the bytes are UTF-8, then the charset the server names, then the one the page or the EPUB chapter names itself, then Windows-1252. Only the charsets of the web count (`WEB_CHARSETS`). Bytes that are no text are `source_unreadable`.
 - **Page parts** (`ArticleParser.body`): the text of `<main>` or `<article>` when one of them is long enough to stand alone (3,000 characters) or together they hold 30 % of the page (`MAIN_SHARE`), else the whole page without menus, banner and footer. A header inside the article belongs to it. A form is left out, unless it holds most of the page.
 - **Sections** (`sources.section_texts`): a block is cut at spaces into at most 1,600 characters. A heading, a list item or a table row below 30 characters joins the passage beside it on its own line; a short menu link is dropped. Table cells are separated by ` | `, a raised number is written `^6`.
+- **A PDF's printed page numbers** (`pdf_text.without_page_numbers`) are left out, alone on a line or inside a running head. A number counts as one when it stands within the first or last three lines of its page and rises with the PDF's pages at the same place on at least three pages nearby; any other number stays. Roman numerals and scans with two printed pages per PDF page keep theirs. (why: D-290)
 - **Title, authors, date** (`sources.description`): a page's own statement first, then the search result. For a PDF the search result comes first, since its fields are often a file name, a user name and the day of a scan; what is no title at all (`sources.stated_title`) never becomes one. JATS articles are named by `<article-title>`.
 - **Documents read before 23 December 2026** keep their stored text and title, because findings and prompts are bound to them. Where a reader sees a source (companion kits, show notes, new script runs, the library a search is offered) `sources.cited_documents` names it anew from the search candidates in the run folder and, for a page, from its stored raw file; a PDF's creation date is not given as its year. Published files change only when they are made again.
 
