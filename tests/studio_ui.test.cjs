@@ -4135,6 +4135,13 @@ test('the plan card says in one sentence what the plan takes and whether it fits
   assert.deepEqual(germanLeft(english),[]);
 });
 
+test('the plan card of an addition says that the earlier sub-questions stay',()=>{
+  const app=studio();
+  assert.ok(planCard(app,{...PLAN,tasks:4,earlier_tasks:34}).includes('Die 34 Teilfragen der früheren Recherche sind beantwortet und bleiben; geplant sind nur die neuen.'));
+  assert.ok(!planCard(app,PLAN).includes('Nachtrag'));
+  assert.deepEqual(germanLeft(planCard(studio({language:'en'}),{...PLAN,earlier_tasks:34})),[]);
+});
+
 test('a plan the focus questions bounded may be planned again with more sub-questions, a plan the calls bounded only with fewer',()=>{
   const app=studio();
   const bounded=planCard(app,{...PLAN,content_cap:12});
@@ -4529,6 +4536,32 @@ test('a podcast gets a new version from its card menu, opens it, and offers the 
   assert.ok(!app.run('renderResearch()').includes('seed-corpus'),'without a library there is nothing to offer');
 });
 
+test('questions added to a finished research are named on its page and one click adds only them',async()=>{
+  // D-292, the user's wish of 2026-12-24: two topics added to a finished series must not research the whole again.
+  const app=studio(), made=workflowProject(app);
+  Object.assign(made,{outline:null,job:null,extension:{run_id:'run_r',answered:34,questions:['Wie trainiert man <Modelle>?','Warum lernt der Prompt?']}});
+  const show=()=>app.run(`project=${JSON.stringify(made)};renderResearch()`);
+  let page=show();
+  assert.ok(page.includes('2 neue Fragen seit dieser Recherche')&&page.includes('Wie trainiert man &lt;Modelle&gt;?'));
+  assert.ok(page.includes('Die 34 beantworteten Teilfragen und alle Quellen bleiben'));
+  assert.equal((page.match(/data-extend="1"/g)||[]).length,1);
+  assert.ok(page.includes('<button class="secondary" data-action="plan"'),'the new questions come before the outline');
+  // A stopped run that is not finished offers them only where a run is started over.
+  made.job={status:'blocked',action:'research',run:{run_id:'run_n',kind:'research',status:'blocked',stages:{}}};
+  page=show();
+  assert.ok(page.indexOf('data-extend="1"')>page.indexOf('class="restart-options"'));
+  // The click asks for the addition alone; the ticked starting library belongs to a new research.
+  await settled();
+  made.job=null;
+  app.responses.set('/api/projects/test/start',{started:true});app.responses.set('/api/projects/test',made);
+  app.run(`project=${JSON.stringify(made)};overviewPage=false;step=PAGE.research;render();$('seed-corpus').checked=true;`);
+  await tap(app,{action:'research',extend:'1'});
+  assert.deepEqual(posts(app,'/api/projects/test/start'),[{action:'research',extend:true}]);
+  // Without added questions nothing is offered, and the outline is the next step again.
+  made.extension=null;page=show();
+  assert.ok(!page.includes('data-extend')&&page.includes('<button data-action="plan"'));
+});
+
 test('a stopped project card offers the step its page recommends as one click, with looking first beside it',()=>{
   // 2026-10-08: every stopped run took "Ansehen" and then "Fortsetzen" on its page.
   const app=studio(), run={run_id:'run_r',kind:'research',stages:{}};
@@ -4663,6 +4696,31 @@ test('stop after this episode stands beside the stop of a series job, and its en
   bar=app.elements.get('job-bar').innerHTML;
   assert.ok(bar.includes('nach dieser Folge angehalten, als Nächstes: One'),bar);
   assert.ok(!bar.includes('data-action="stop_after"'));
+});
+
+test('a series job names the episodes it works on beside its own, in the strip and in the series (D-293)',()=>{
+  const app=studio(),p=workflowProject(app);
+  const planned=p.outline.plan.episodes[0];
+  p.outline.plan.episodes=['ep_001','ep_002','ep_003'].map(id=>({...planned,episode_id:id,title:'Plan '+id}));
+  p.outline.episodes=[];p.episodes=[];
+  p.job.action='episodes';p.stops_after_episode=true;p.stop_after_episode=false;
+  p.job.progress={...p.job.progress,current_episode:'ep_001'};
+  p.job.series_ahead=[{episode:'ep_002',state:'written'},{episode:'ep_003',state:'preparing'}];
+  app.run(`project=${JSON.stringify(p)};renderJob();`);
+  const bar=app.elements.get('job-bar').innerHTML;
+  assert.ok(bar.includes('nebenher: Folge 2 ist geschrieben, wartet auf die Prüfung, Folge 3 wird vorbereitet'),bar);
+  const row=n=>app.run(`seriesRow(project.outline.plan.episodes[${n}],${n},project.outline)`);
+  assert.ok(row(0).includes('schreibt'),'the job\'s own episode');
+  assert.ok(row(1).includes('ist geschrieben, wartet auf die Prüfung')&&row(1).includes('lifeline'));
+  assert.ok(row(2).includes('wird vorbereitet'));
+  // Once the series ends, the runs ahead only finish their step: nothing is left to ask for or to take back.
+  app.run('project.job.series_stopping=true;project.stop_after_episode=true;renderJob();');
+  const ending=app.elements.get('job-bar').innerHTML;
+  assert.ok(ending.includes('Hält an, sobald der laufende Schritt fertig ist')&&!ending.includes('data-action="stop_after"'),ending);
+  // A job without them, of an older worker or of another kind, reads as before.
+  app.run(`project=${JSON.stringify(p)};delete project.job.series_ahead;renderJob();`);
+  assert.ok(!app.elements.get('job-bar').innerHTML.includes('nebenher'));
+  assert.ok(!app.run('seriesRow(project.outline.plan.episodes[1],1,project.outline)').includes('chip running'));
 });
 
 test('the stop-after button sends the wish and takes it back (D-207)',async()=>{

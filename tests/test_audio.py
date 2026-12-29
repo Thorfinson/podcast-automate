@@ -28,8 +28,8 @@ def tone(path: Path, *, silent=False):
         stream.writeframes(struct.pack(f"<{len(samples)}h", *samples))
 
 
-def take_with_gap(path: Path, gap: float, *, amplitude=4000, clicks=0):
-    """Half a second of tone, ``gap`` seconds of silence, half a second of tone; ``clicks`` is the height of spikes
+def take_with_gap(path: Path, gap: float, *, amplitude=4000, clicks=0, tail=0.5):
+    """Half a second of tone, ``gap`` seconds of silence, ``tail`` seconds of tone; ``clicks`` is the height of spikes
     eight times a second, the kind of peak that pushed loudnorm out of its linear mode."""
     path.parent.mkdir(parents=True, exist_ok=True)
     rate = 22050
@@ -37,7 +37,7 @@ def take_with_gap(path: Path, gap: float, *, amplitude=4000, clicks=0):
     if clicks:
         for i in range(0, len(sound), rate // 8):
             sound[i] = clicks
-    samples = sound + [0] * round(gap * rate) + sound
+    samples = sound + [0] * round(gap * rate) + sound[:round(tail * rate)]
     with wave.open(str(path), "wb") as stream:
         stream.setparams((1, 2, rate, 0, "NONE", "not compressed"))
         stream.writeframes(struct.pack(f"<{len(samples)}h", *samples))
@@ -59,6 +59,62 @@ class SilenceTests(unittest.TestCase):
         self.assertEqual(silent_runs(stereo, rate, channels=2), silent_runs(samples, rate))
         untouched = array("h", loud + [0] * 1500 + loud)
         self.assertEqual(shortened_silences(untouched, rate), (untouched, 0))
+
+    def test_only_a_short_sound_after_a_silence_at_the_very_end_is_a_stray_one(self):
+        """2026-12-29: 1:32 into „Das Gedächtnis der Firma“ 1 an ElevenLabs take ended on 40 ms of the next passage."""
+        from array import array
+        from podcast_automate.audio import clean_end
+        rate = 1000
+
+        def take(silence, sound, rest=0):
+            return array("h", [1000] * 700 + [0] * silence + [1000] * sound + [0] * rest)
+        for silence, sound in ((460, 40), (200, 20), (300, 240), (900, 60)):
+            with self.subTest(silence=silence, sound=sound):
+                # The cut lies 40 ms before the sound, so nothing of its onset is left.
+                self.assertEqual(clean_end(take(silence, sound), rate), (take(silence - 40, 0), sound + 40))
+        # Interleaved stereo loses whole frames.
+        stereo = array("h", [value for sample in take(460, 40) for value in (sample, sample)])
+        self.assertEqual(clean_end(stereo, rate, channels=2)[1], 80)
+        self.assertEqual(len(clean_end(stereo, rate, channels=2)[0]), len(stereo) - 160)
+        # A closing word („Oder?“ took 340 ms), the release of a final t close behind its word, and a take whose only
+        # sound is short all stay, whole in length; as they end in the middle of a sound, they fade out over 20 ms.
+        for name, kept in (("word", take(460, 340)), ("release", take(180, 40)),
+                           ("only", array("h", [0] * 300 + [1000] * 60))):
+            with self.subTest(name=name):
+                result, removed = clean_end(kept, rate)
+                self.assertEqual((len(result), removed), (len(kept), 0))
+                self.assertEqual(result[:-20], kept[:-20])
+                self.assertEqual(result[-1], 0)
+                self.assertEqual(list(result[-20:]), sorted(result[-20:], reverse=True))
+        # What ends in silence, a short sound before it included, stays as recorded.
+        for quiet in (take(460, 0), take(460, 40, rest=60), array("h", [0] * 400), array("h")):
+            self.assertEqual(clean_end(quiet, rate), (quiet, 0))
+
+    def test_a_breath_that_breaks_off_after_the_last_word_goes_with_the_sound_behind_it(self):
+        """2026-12-29: 12:07 into „Vom Transformer bis heute“ 1 a take went on after „Aber so was von!“ with 60 ms of
+        silence, 110 ms of the next voice breathing in and 40 ms of its first sound."""
+        from array import array
+        from podcast_automate.audio import clean_end
+        rate = 1000
+
+        def take(silence, breath, sound, rest=0):
+            return array("h", [8000] * 700 + [0] * silence + [400] * breath + [2000] * sound + [0] * rest)
+        for silence, breath, sound, kept in ((60, 110, 40, 30), (400, 300, 20, 360), (240, 90, 190, 200),
+                                             (130, 250, 0, 90)):
+            with self.subTest(silence=silence, breath=breath, sound=sound):
+                # Nothing of the breath is left, and the last word keeps its fading end.
+                self.assertEqual(clean_end(take(silence, breath, sound), rate),
+                                 (take(kept, 0, 0), silence - kept + breath + sound))
+        stereo = array("h", [value for sample in take(60, 110, 40) for value in (sample, sample)])
+        self.assertEqual(clean_end(stereo, rate, channels=2)[1], 180)
+        # A soft final consonant behind its closure, a last syllable that starts softly and a breath with no silence
+        # before it stay whole in length; a breath that came to its end stays as recorded.
+        for name, kept in (("consonant", take(60, 80, 0)), ("syllable", take(60, 80, 300)), ("no silence", take(0, 300, 20))):
+            with self.subTest(name=name):
+                result, removed = clean_end(kept, rate)
+                self.assertEqual((len(result), removed, result[:-20]), (len(kept), 0, kept[:-20]))
+        whole = take(60, 300, 0, rest=60)
+        self.assertEqual(clean_end(whole, rate), (whole, 0))
 
 
 class TtsLanguageTests(unittest.TestCase):
@@ -273,6 +329,28 @@ class AudioTests(unittest.TestCase):
         self.assertAlmostEqual(report["trimmed_silence_seconds"], 2.8, delta=0.025)
         expected = 17.2 + sum(s.pause_after_ms for s in self.script.segments) / 1000
         self.assertAlmostEqual(float(audio_info(self.root / "trimmed/audio.mp3")["format"]["duration"]), expected, delta=0.1)
+
+    def test_a_stray_sound_at_a_recordings_end_is_cut_only_where_asked(self):
+        """The timeline is measured on what is left; the recordings themselves are never changed (2026-12-29)."""
+        paths = []
+        for index in range(len(self.script.segments)):
+            paths.append(self.root / f"stray {index}.wav")
+            take_with_gap(paths[-1], 0.5, tail=0.05 if index == 1 else 0.5)
+        before = [file_hash(path) for path in paths]
+        assemble(self.script, paths, self.root / "as recorded")
+        assemble(self.script, paths, self.root / "cleaned", clean_ends=True)
+        folders = [self.root / "as recorded", self.root / "cleaned"]
+        plain, clean = (json.loads((folder / "timeline.json").read_text())["segments"] for folder in folders)
+        for rows, lengths in ((plain, [1.5, 1.05, 1.5, 1.5]), (clean, [1.5, 0.96, 1.5, 1.5])):
+            for row, seconds in zip(rows, lengths, strict=True):
+                self.assertAlmostEqual(row["speech_end_seconds"] - row["start_seconds"], seconds, delta=0.025)
+        self.assertEqual([row.get("stray_end_ms") is None for row in clean], [True, False, True, True])
+        self.assertAlmostEqual(clean[1]["stray_end_ms"], 90, delta=25)
+        reports = [json.loads((folder / "audio_report.json").read_text()) for folder in folders]
+        self.assertEqual([report.get("stray_ends_cut") for report in reports], [None, 1])
+        durations = [float(audio_info(folder / "audio.mp3")["format"]["duration"]) for folder in folders]
+        self.assertAlmostEqual(durations[0] - durations[1], clean[1]["stray_end_ms"] / 1000, delta=0.03)
+        self.assertEqual([file_hash(path) for path in paths], before)
 
     def test_without_a_policy_the_planned_pauses_are_used_unchanged(self):
         assemble(self.script, self.paths, self.root / "unchanged")

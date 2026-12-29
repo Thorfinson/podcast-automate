@@ -431,6 +431,7 @@
  "error.code.delete_confirmation": "Deleting the project needs your explicit confirmation.",
  "error.code.description_too_long": "The description with its chapters and transparency note is longer than allowed.",
  "error.code.duration_exceeded": "The recording is longer than the allowed length.",
+ "error.code.earlier_draft_unsettled": "This episode builds on the draft of an earlier one that is not published yet or was written anew since. Finish the earlier episode first, or write this one anew.",
  "error.code.elevenlabs_authentication": "ElevenLabs did not accept the key. Store a valid ElevenLabs key.",
  "error.code.elevenlabs_busy": "ElevenLabs is busy or the number of requests at a time is reached.",
  "error.code.elevenlabs_connection": "The connection to ElevenLabs was interrupted. Resume later; finished passages stay saved.",
@@ -440,6 +441,8 @@
  "error.code.elevenlabs_unavailable": "ElevenLabs is temporarily unreachable. Resume later; finished passages stay saved.",
  "error.code.episode_busy": "This episode is being recorded right now.",
  "error.code.episodes_locked": "An earlier episode could not be moved to the archive, probably because one of its files is open, for example in a running recording. Let that finish, then resume.",
+ "error.code.extension_brief_changed": "Adding to a research works only when nothing but focus questions at the end of the brief was added since. After other changes, start the research over.",
+ "error.code.extension_run_unsuitable": "Nothing can be added to this research: it is not finished, or an older version of the Studio made it. Start the research over.",
  "error.code.ffmpeg_missing": "FFmpeg was not found. Install it so that the Studio can assemble audio.",
  "error.code.ffprobe_missing": "ffprobe, part of FFmpeg, was not found. Install FFmpeg completely.",
  "error.code.forbidden": "The Studio refused this request for security reasons. Open the Studio through its own address and try again.",
@@ -972,6 +975,15 @@
  "research.restart_hint": "This starts a new research run. You can read the previous state below.",
  "research.seed_corpus": "Offer the previous research's sources as a starting library: the chosen ones are reused instead of downloaded again, and a fresh, current search still runs",
  "research.again": "Research again",
+ "research.extension.title": {
+  "one": "1 new question since this research",
+  "other": "{count} new questions since this research"
+ },
+ "research.extension.hint": {
+  "one": "Adding them researches only the new questions. The answered sub-question and every source stay; at the end the whole is checked once more.",
+  "other": "Adding them researches only the new questions. The {count} answered sub-questions and every source stay; at the end the whole is checked once more."
+ },
+ "research.extension.start": "Add the new questions",
  "research.automatic": "Searching, reading, follow-up research and checking sources run automatically after the start.",
  "research.previous_dossier": "Previous dossier · being researched again",
  "research.toc": "Dossier contents",
@@ -2085,6 +2097,10 @@
  "plan.approve": "Approve plan and start",
  "plan.hint": "Without an approval no model call is used. With a maximum the plan is cut down once more (planning calls) and presented for approval again; the approval always applies to exactly the plan shown.",
  "plan.approve_raise": "Approve plan and raise limits",
+ "plan.earlier": {
+  "one": "Addition: the earlier research's sub-question is answered and stays; only the new ones are planned.",
+  "other": "Addition: the earlier research's {count} sub-questions are answered and stay; only the new ones are planned."
+ },
  "plan.fits": {
   "one": "The research plans 1 sub-question: about {hours} hours, {calls} calls, {sources} sources and {rounds} search rounds; this fits your limits.",
   "other": "The research plans {count} sub-questions: about {hours} hours, {calls} calls, {sources} sources and {rounds} search rounds; this fits your limits."
@@ -2356,6 +2372,14 @@
  "job.stop_after.set": "Stops after this episode",
  "job.stop_after.cancel": "Keep writing",
  "job.stop_after.done": "stopped after this episode, next: {episode}",
+ "job.ahead": "episode {number} {state}",
+ "job.ahead.preparing": "is being prepared",
+ "job.ahead.prepared": "is prepared",
+ "job.ahead.writing": "is being written",
+ "job.ahead.written": "is written, waiting for its review",
+ "job.ahead.reviewing": "is being reviewed",
+ "job.beside": "alongside: {episodes}",
+ "job.series_stopping": "Stops once the running step is done",
  "job.resume_after_audio": "Resume once the recording is finished",
  "job.resume_after_job": "Resume once the running job is finished",
  "time.ago": "{age} ago",
@@ -2593,6 +2617,7 @@
  "outline.series.again": "Review the series again",
  "outline.series.stopped": "The series review has stopped; it can start again.",
  "server.start.series_written": "Every episode of this table of contents is written.",
+ "server.start.extension": "Since the finished research no questions were added that a run could add to it. After other changes to the brief, start the research over.",
  "server.start.outline_approval": "Approve the table of contents first.",
  "server.start.series_incomplete": "The series review reads every episode; write {episode} first.",
  "server.revisions.release": "The stopped job has changed in the meantime. Please reload the page."

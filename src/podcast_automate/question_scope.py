@@ -32,14 +32,16 @@ class QuestionScopeReview(Contract):
     decisions: list[ScopeDecision] = Field(min_length=1)
 
 
-def scoped_plan(plan, review):
+def scoped_plan(plan, review, taken=()):
+    """The plan with the review's splits. ``taken`` are task ids outside this plan that a part may not get either: the
+    sub-questions a run took over from the one it extends (research_extension)."""
     if Counter(d.task_id for d in review.decisions) != Counter(t.id for t in plan.tasks):
         raise AppError("Die Umfangsprüfung muss jede Recherchefrage genau einmal prüfen.",
                        code="invalid_question_scope", status="blocked")
     decisions = {d.task_id: d for d in review.decisions}
     # Reserve even parents that will be replaced: a child must never acquire an
     # existing task's identity. Allocate in sorted order for order-independent IDs.
-    reserved = {t.id for t in plan.tasks}
+    reserved = {t.id for t in plan.tasks} | set(taken)
     child_ids = {}
     for task in sorted(plan.tasks, key=lambda t: t.id):
         for n, _ in enumerate(decisions[task.id].parts):

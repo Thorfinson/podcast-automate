@@ -9,6 +9,7 @@ Why a rule exists is in [DECISIONS](docs/DECISIONS.md).
 
 ### Added
 
+- 2026-12-24 · Questions added to the brief after a finished research can be researched alone: **Neue Fragen nachtragen** ("Add the new questions") on the research page, or `pla research <project> --extend RUN_ID`, keeps the answered sub-questions and every source (D-292).
 - 2026-12-23 · A recording shows how many speech requests, characters and ElevenLabs credits it used (D-250).
 - 2026-12-23 · `pla doctor` checks whether scripts can be written here (`story_writer`); `pla quota [<project>]` uses that project's path to Codex (D-256).
 - 2026-12-23 · A Claude subscription login through `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) is accepted.
@@ -23,6 +24,7 @@ Why a rule exists is in [DECISIONS](docs/DECISIONS.md).
 
 ### Changed
 
+- 2026-12-25 · "All remaining episodes" writes a series faster: while one episode is reviewed, the next is already written and the one after it collects its material. The job bar and the outline page show what runs alongside; every check stays, and a stopped series goes on where each episode was (D-293).
 - 2026-12-24 · Scripts are written by Claude Opus 5.6, and the presets offer Opus 5.6, Sonnet 5.6 and GPT-6.3 Astra. Update the tools first: writing scripts now needs Claude Code 2.1.354 (`claude update`), GPT-6.3 Astra needs Codex 0.177.0 (`npm install -g @openai/codex@latest`) and a paid ChatGPT plan. Saved choices and started runs keep their model: pick the new preset once in the settings (D-291).
 - 2026-12-24 · A Codex too old for the chosen model stops with a clear message, and `pla doctor` says when Claude Code is too old to write scripts (D-291).
 - 2026-12-23 · Dependencies updated: `pypdf` 7.4.2 is now the minimum, with a dozen security fixes and fewer words broken apart in newly read PDFs, so run `pip install -e .` after the update (D-289); the Windows setup installs FFmpeg 9.1.
@@ -49,6 +51,11 @@ Why a rule exists is in [DECISIONS](docs/DECISIONS.md).
 
 ### Fixed
 
+- 2026-12-29 · Scripts: the hosts no longer bet with each other in nearly every episode; the writing instructions asked for it. Published episodes keep theirs until you have them revised (D-298).
+- 2026-12-29 · ElevenLabs recordings no longer have a short sound like a cut-off word, or a breath that breaks off, between two passages. An episode recorded before loses it when you approve it again; that sends no new speech and costs no credits (D-297).
+- 2026-12-29 · A small correction of an episode that is already shorter than its plan allows no longer stops with `story_agent_failed`: the revision may then be about as short as the published episode (D-296).
+- 2026-12-28 · Scripts: the evidence review no longer takes out correct callbacks to earlier episodes because it knows only their summaries (D-295).
+- 2026-12-28 · The series review also runs for long series: it stopped with `prompt_too_large` for series of about 20 long episodes, because it was sent every script with its receipts instead of only what is spoken (D-294).
 - 2026-12-24 · Research: a PDF's printed page numbers no longer end up in the text, where one could be read as a figure of the source ("423 studies"); it applies to newly read PDFs (D-290).
 - 2026-12-24 · Security: a crafted PDF can no longer fill the computer's memory; its reader ends at 2 GB, and the PDF counts as too large (D-289).
 - 2026-12-23 · Audio: after a revision, a spoken form that was set for the old sentence is no longer spoken in place of the new one; the card shows it for checking (D-246).

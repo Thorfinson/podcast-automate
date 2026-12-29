@@ -117,8 +117,8 @@ review and the listening review are in the verification list as V-3, V-4 and V-1
 
 ## Verification list
 
-V-IDs are global across all plans in `docs/specs/`: a new item in any plan takes the next free number (V-86 on
-2026-12-24), and an ID never names two items. The other plans hold V-10 to V-15, V-54 to V-80 and V-82; a
+V-IDs are global across all plans in `docs/specs/`: a new item in any plan takes the next free number (V-96 on
+2026-12-25), and an ID never names two items. The other plans hold V-10 to V-15, V-54 to V-80, V-82 and V-86 to V-93; a
 plan marked `done` keeps its open checks in its own list.
 
 | ID | What to verify | How | Relevant for | Status |
@@ -174,6 +174,8 @@ plan marked `done` keeps its open checks in its own list.
 | V-83 | Claude Haiku 5.5's real money per call, to replace the value assumed for it in `cost_estimate` (Sonnet 5.5's, `cost_estimate.BOUNDED_BY`; D-234). | Run one research and one script run with Haiku 5.5 and take the mean `reported_cost_usd` per call by run kind into `cost_estimate.DEFAULT_USD_PER_CALL`. | [Money limit](../BUSINESS_LOGIC.md#money-limit) | open |
 | V-84 | The release workflow as changed on 2026-12-23: the pinned `build` and `twine` install and build, the lint step passes, and a tag on a commit that is not on `main` is refused. | Run the workflow's dry run on `main` (builds, lints and tests, no tag check); the tag check shows at the next release: its log names the step "Check that the tagged commit is on main". | [Release a version](../OPERATIONS.md#release-a-version) | open |
 | V-85 | The models of D-291 in real runs: a story agent's session on Opus 5.6 ends with a passed draft in the usual time and for the usual money (median 23.1 USD), a Sonnet 5.6 call answers in the strict format, a GPT-6.3 Astra call runs on a paid ChatGPT plan; and the real money per call of Opus 5.6 and Sonnet 5.6, which count at the 5.5 models' values until then (`cost_estimate.BOUNDED_BY`). | Write the next episode, read its session's `metadata.json` (model, cost) and compare its critique scores with the last episodes'; after a completed research and script run on Sonnet 5.6 take the mean `reported_cost_usd` per call by run kind into `cost_estimate.DEFAULT_USD_PER_CALL`. | [Providers and models](../PRODUCT.md#providers-and-models) | open |
+| V-94 | A research that adds questions to a finished one, with real models (D-292): the first search returns sources for the added questions only, the plan does not repeat an answered sub-question, the synthesis takes the new answers up, and the calls stay near the projection. | Run it on the two series of 24 December 2026 and compare plan, calls and the synthesis' two answers. | [Adding questions to a finished research](../RESEARCH.md#adding-questions-to-a-finished-research) | open |
+| V-95 | A series written with overlap, with real models (D-293): the time from one published episode to the next against the 80 to 100 minutes of the episodes written one after the other; how many turns of a draft its review changed after the next session had read them; whether the later review finds a passage that rests on an old wording; and whether a stop leaves runs the next job goes on with. | Read the two series of 24 December 2026 after the change: the runs' manifests for the times, `story/<ep>.commands/earlier_drafts.json` and the review calls tagged `+earlier` for the turns. | [Overlapping episodes](../SCRIPTS.md#overlapping-episodes) | open |
 
 ## Sources
 

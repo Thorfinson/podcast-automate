@@ -12,13 +12,15 @@ from unittest.mock import patch
 from podcast_automate.editorial import EPISODE_FRAMING
 from podcast_automate.episode_audio import reviewed_episode
 from podcast_automate.models import Chapter, EpisodeScript, RunManifest, Segment, StageRecord
+from podcast_automate.prompts import instructions
 from podcast_automate.script_budget import calls_per_episode
 from podcast_automate.script_checks import SCRIPT_REVIEW_VERSION, word_budget
 from podcast_automate.script_models import EpisodePlan, ScenePlan, ScriptIssue, ScriptReview, SeriesPlan
 from podcast_automate.script_pipeline import ScriptRun
 from podcast_automate.script_checks import outline_hash
 from podcast_automate.scripting import STORY_STAGES, approve_outline, next_episode, outline_episodes, run_script
-from podcast_automate.storage import read_yaml, write_json, write_yaml
+from podcast_automate.script_artifacts import script_metrics
+from podcast_automate.storage import load_project, read_yaml, write_json, write_yaml
 from podcast_automate.errors import AppError
 from podcast_automate.models import ResearchLimits
 from podcast_automate.scripting import STARTING_RATES, load_research, measured_rate, speaking_rate
@@ -263,6 +265,23 @@ class StoryAgentChecksTests(unittest.TestCase):
         self.assertTrue(saved_verdict_stands(SCRIPT_REVIEW_VERSION + "+corpus"))
         self.assertFalse(saved_verdict_stands(SCRIPT_REVIEW_VERSION))
 
+    def test_the_review_leaves_callbacks_it_cannot_check_alone(self):
+        """2026-12-28: the review of the Transformer finale filed ten correct callbacks as unprovable, since it reads only
+        summaries of the earlier episodes, and the repair cut them (D-295)."""
+        from podcast_automate.script_pipeline import saved_verdict_stands
+        rule = instructions("script_review_corpus")
+        for part in ("read the published text of every earlier episode",
+                     "Never raise an issue or an advisory because your material does not show such a callback",
+                     "never return drift for it",
+                     "still an issue when it contradicts the material you are given",
+                     "what it states about the world still needs its finding or section"):
+            self.assertIn(part, rule)
+        # A pass given before the rule stands; a blocking verdict is judged again with it.
+        before = "script_review.v18-source-limit+corpus"
+        blocked = ScriptReview(issues=[ScriptIssue(category="grounding", segment_ids=[], reason="Folge 1.")], limitations=[])
+        self.assertTrue(saved_verdict_stands(before, ScriptReview(issues=[], limitations=[])))
+        self.assertFalse(saved_verdict_stands(before, blocked))
+
     def test_the_review_also_gets_the_corpus_sections_the_agent_used(self):
         folder = self.folder / "story" / "ep_001"
         folder.mkdir(parents=True)
@@ -361,6 +380,15 @@ class StoryAgentChecksTests(unittest.TestCase):
         self.assertIn("one to two minutes", text)
         self.assertNotIn("## Three hosts", text)
         self.assertNotIn("## This is a revision", text)
+
+    def test_the_task_asks_for_no_bet_and_counts_earlier_devices_as_used_up(self):
+        """2026-12-29: the task asked for "one early claim about themself or a bet" of host_b's in every episode, and
+        94 of 104 episodes came to speak of a bet, one series with a running score."""
+        text = " ".join(task_text("de-DE", 20, revision=True).split())
+        self.assertIn("The hosts never bet, wager, play for a stake or keep a score between them", text)
+        self.assertEqual(text.lower().count("bet "), 0, "the rule against it is the only place that names a bet")
+        self.assertIn("a way to prepare the turn the earlier episodes have not used", text)
+        self.assertIn("let the pull come from the story before it comes from the hosts", text)
 
     def test_a_third_host_and_a_revision_extend_the_task(self):
         text = task_text("de-DE", 20, 2, cast="THREE HOSTS. The cast.", revision=True)
@@ -759,6 +787,49 @@ class StoryRunTests(ScriptProjectCase):
         self.assertEqual(read_yaml(self.root / "episodes" / "ep_001" / "episode_plan.yaml")["target_minutes"], 10)
         self.assertEqual((work / "series_plan.json").read_bytes(),
                          (self.root / "runs" / first.run_id / "series_plan.json").read_bytes())
+
+    def test_a_small_revision_of_an_episode_under_its_plans_floor_passes(self):
+        """2026-12-29: Transformer ep_017 stood 43 words under its plan's floor, so the correction of one turn stopped
+        with story_agent_failed however well it was written (D-296). Here a voice measured faster raises the floor
+        over the published episode: at 170 words a minute the agent's 95 %, at 260 the script checks' 85 % too."""
+        published = self.root / "episodes" / "ep_001"
+        cli = fake_agent(self.root.parent)
+
+        def revise(rate=None, **kwargs):
+            with patch("podcast_automate.scripting.speaking_rate", return_value=rate or 130):
+                run = run_script(self.root, revise="ep_001", feedback="Ein Wort im zweiten Satz.", **kwargs)
+            work = self.root / "runs" / run.run_id
+            return run, work, json.loads((work / "inputs.json").read_text(encoding="utf-8"))["revision"]
+
+        with patch("podcast_automate.scripting.CodexAdapter.structured", side_effect=self.story_model), \
+             patch("podcast_automate.claude_code.claude_command", return_value=cli):
+            run_script(self.root)
+            planned = read_yaml(published / "episode_plan.yaml")["target_minutes"]
+            words = script_metrics(EpisodeScript.model_validate(read_yaml(published / "script.yaml")))["words"]
+            run, work, revision = revise()
+            self.assertEqual(run.status, "completed", {k: v.error for k, v in run.stages.items() if v.error})
+            self.assertNotIn("minimum_words", revision, "an episode that reaches its plan's floor is held to it")
+            for rate in (170, 260):
+                run, work, revision = revise(rate)
+                self.assertEqual(run.status, "completed", {k: v.error for k, v in run.stages.items() if v.error})
+                self.assertLessEqual(revision["minimum_words"], words)
+                self.assertGreaterEqual(revision["minimum_words"], words * TARGET_SHARE)
+                length = json.loads((work / "story/ep_001/material.json").read_text(encoding="utf-8"))["length"]
+                self.assertEqual(length["minimum_words"], revision["minimum_words"])
+                self.assertEqual(length["target_words"], math.ceil(planned * rate), "the plan's length stays open")
+                self.assertEqual(read_yaml(published / "episode_plan.yaml")["target_minutes"], planned)
+                # The recording holds the published episode to the same floor.
+                self.assertEqual(reviewed_episode(self.root, load_project(self.root), "ep_001")[0].run_id, run.run_id)
+            # Shorter than the published episode by more than the usual twentieth is still refused.
+            short = EpisodeScript.model_validate(read_yaml(published / "script.yaml"))
+            short.segments[1].text = "It scores possibilities."
+            fake_agent(self.root.parent, short)
+            run, work, revision = revise(260)
+            self.assertEqual([v.error.code for v in run.stages.values() if v.error], ["story_agent_failed"])
+            # A length the operator gives counts as given.
+            run, work, revision = revise(170, minutes=10)
+        self.assertNotIn("minimum_words", revision)
+        self.assertEqual([v.error.code for v in run.stages.values() if v.error], ["story_agent_failed"])
 
     def test_a_new_episode_of_an_approved_outline_may_be_given_its_own_length(self):
         """2026-11-08: Geld verstehen's outline planned its remaining eleven episodes at 44 to 48 minutes after the
@@ -1200,7 +1271,7 @@ class SessionUnitTests(unittest.TestCase):
                        side_effect=lambda *a, **k: prepared.append(sorted(k["files"])) or {}), \
                  patch("podcast_automate.story_agent.run_agent", side_effect=RuntimeError("a new session")):
                 try:
-                    return write_episode(pipeline, None, entry())
+                    return write_episode(pipeline, SimpleNamespace(episodes=[]), entry())
                 except RuntimeError:
                     return prepared[-1]
         stands = [draft, draft.with_suffix(".checkpoint.json")]

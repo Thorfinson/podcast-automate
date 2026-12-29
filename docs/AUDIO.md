@@ -2,7 +2,7 @@
 title: Audio
 doc_type: business-logic
 status: current
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-29
 covers:
   - src/podcast_automate/audio.py
   - src/podcast_automate/speech.py
@@ -85,7 +85,8 @@ again (the user's decision of 2026-11-14; why: D-230).
 - The structured direction controls speaker assignment, pauses and chapters; assembly orders the segments, sets the
   pauses and builds the episode automatically, so nobody has to operate an audio editor.
 - FFmpeg and ffprobe do the assembly and the measurement. Unintended silence at the edges may be corrected; speech
-  sounds and planned thinking pauses must be kept (tagged pauses: see [Pause trimming](#pause-trimming)).
+  sounds and planned thinking pauses must be kept (tagged pauses: see [Pause trimming](#pause-trimming); a stray
+  sound at a passage's end: see [Stray sounds](#stray-sounds-at-a-passages-end)).
 - The cache key covers provider, model revision, voice, spoken segment text, pronunciation and TTS settings,
   including any seeds used. Only changed or missing segments are rendered again. Failed episodes can be resumed one
   by one.
@@ -559,6 +560,27 @@ In segments with a pause tag, assembly shortens silences over 1.5 seconds to 1.2
 (`audio.TRIM_ABOVE_SECONDS`, `audio.TRIM_TO_SECONDS`) (why: D-096); other segments stay as recorded. The time
 removed is in `audio_report.json` (`trimmed_silence_seconds`) and per segment in `timeline.json`.
 
+### Stray sounds at a passage's end
+
+ElevenLabs gets the beginning of the next passage as context, and about a quarter of its takes start on it: after the
+last word and a silence comes a sound of some 10 to 250 ms that breaks off hard at the end of the file, heard as the
+cut-off start of a word. Assembly cuts it from ElevenLabs passages (`audio.clean_end`; why: D-297):
+
+- It is a stray sound if it reaches the end of the file, lasts at most 0.24 seconds (`audio.STRAY_SOUND_SECONDS`) and
+  follows at least 0.2 seconds of silence (`audio.STRAY_AFTER_SECONDS`). The shortest closing words after such a
+  silence („Oder?“, „Wer?“) took 0.34 seconds.
+- Some takes go on with the next voice breathing in, and break off in the breath or on the first sound after it
+  (`audio.broken_breath`). The breath goes too: after at least 40 ms of silence, at least 60 ms below -30 dBFS followed
+  by at most 0.24 seconds of louder sound, or at least 120 ms of such breath alone, up to the end of the file. A breath
+  that comes to its end stays.
+- The cut lies 40 ms before the sound or the breath, or halfway through a shorter silence; the silence before it and the
+  pause after the passage stay.
+- A take that ends in the middle of any other sound keeps it and fades out over its last 20 ms.
+- The takes in the cache stay as recorded. A recording made before 2026-12-29 is rid of the sounds when it is
+  approved and assembled again, without new speech; the Studio does not call it outdated for that.
+- `timeline.json` names the time cut per passage (`stray_end_ms`), `audio_report.json` how many passages had one
+  (`stray_ends_cut`).
+
 ### Pause minimums
 
 The three pause values are minimum pauses for the same voice, for a change of voice and at a chapter boundary
@@ -757,7 +779,7 @@ Each recording run writes its export to `exports/<episode>/<run_id>/`:
 | --- | --- |
 | `audio.mp3` | The episode with embedded chapters (ID3v2.3) and the [AI marking](#ai-marking) in its tags |
 | `chapters.json` | Chapters measured at assembly, and those read back from the MP3 (`embedded`) |
-| `timeline.json` | Start, speech end, end, pause and trimmed silence of every segment; for a Google recording of every passage, with its `segment_ids` and `speaker_ids` (`schema_version` 1.1) |
+| `timeline.json` | Start, speech end, end, pause, trimmed silence and cut stray sound of every segment; for a Google recording of every passage, with its `segment_ids` and `speaker_ids` (`schema_version` 1.1) |
 | `audio_report.json` | Duration, format, loudness and pause data; `speech_quality_verified: false`; `ai_marking` (the tags written) and `ai_marking_embedded` (whether ffprobe reads all of them back from the MP3) |
 | `transcript.md` | The approved text with host labels, in script order |
 | `README.md` | Link to the MP3 with its duration, the voices and any deviating spoken forms |

@@ -30,6 +30,24 @@ SILENCE_LEVEL = 184
 TRIM_ABOVE_SECONDS = 1.5
 TRIM_TO_SECONDS = 1.2
 PAUSE_TAGS = ("<short pause>", "<long pause>")
+# ElevenLabs hears the beginning of the next passage as context, and a quarter of its takes start on it: after the last
+# word and a silence comes a sound of some 10 to 250 ms, cut hard at the end of the file. Measured on 2,279 takes
+# (2026-12-29): 528 of 1,999 asked with that context, 5 of 280 without. The shortest closing word after such a silence
+# ("Oder?", "Wer?") took 340 ms, and what may be the release of a final t came within 180 ms: neither meets both bounds.
+STRAY_AFTER_SECONDS = 0.2
+STRAY_SOUND_SECONDS = 0.24
+# The cut lies this far before the sound, whose soft onset may still count as silence.
+STRAY_MARGIN_SECONDS = 0.04
+# Some takes go on with the next voice breathing in, and break off in that breath or on the first sound after it. A
+# breath stays below this level (-30 dBFS) and follows the last word's silence, which may be as short as 60 ms (T 1 at
+# 12:07). Of the 2,279 takes these bounds add 32, each a breath after the last word and none the end of a word.
+BREATH_LEVEL = 1000
+BREATH_WINDOW_SECONDS = 0.01
+BREATH_AFTER_SECONDS = 0.04
+BREATH_WITH_SOUND_SECONDS = 0.06
+BREATH_ALONE_SECONDS = 0.12
+# A take that ends inside a sound fades out over this much instead of breaking off.
+END_FADE_SECONDS = 0.02
 # The second loudness pass: the measured linear gain to -16 LUFS, then a limiter for the peaks. loudnorm's own
 # linear mode fell back to dynamic compression without saying so in 29 of 30 exports of 29 Sep, because the gain
 # would have lifted their true peak above -1.5 dBTP. The limiter works at four times the sample rate, so it also
@@ -98,6 +116,61 @@ def shortened_silences(samples, rate, channels=1):
         return samples, 0
     result.extend(samples[cursor * channels:])
     return result, removed
+
+
+def broken_breath(samples, rate, channels=1):
+    """The frames to cut from the end of ``samples`` where they break off in a breath after the last word, or on a sound
+    of at most STRAY_SOUND_SECONDS right after that breath (BREATH_LEVEL); else 0."""
+    window = round(rate * BREATH_WINDOW_SECONDS)
+    count = min(len(samples) // channels // window, round(1.5 / BREATH_WINDOW_SECONDS))
+    first = len(samples) - count * window * channels
+    chunks = (samples[first + n * window * channels:first + (n + 1) * window * channels] for n in range(count))
+    peaks = [max(max(chunk), -min(chunk)) for chunk in chunks]
+    end = count
+    while end:
+        start = end
+        while start and peaks[start - 1] >= SILENCE_LEVEL:
+            start -= 1
+        quiet = start
+        while quiet and peaks[quiet - 1] < SILENCE_LEVEL:
+            quiet -= 1
+        if (start - quiet) * BREATH_WINDOW_SECONDS >= BREATH_AFTER_SECONDS:
+            break
+        end = quiet
+    # Without a silence there is no breath to tell from the word; one that opens the recording has no word before it.
+    if not end or not quiet or start == count:
+        return 0
+    sound = next((n for n in range(start, count) if peaks[n] >= BREATH_LEVEL), count)
+    breath, sound = (sound - start) * BREATH_WINDOW_SECONDS, (count - sound) * BREATH_WINDOW_SECONDS
+    if sound > STRAY_SOUND_SECONDS or breath < (BREATH_WITH_SOUND_SECONDS if sound else BREATH_ALONE_SECONDS):
+        return 0
+    return (count - start) * window + min(round(STRAY_MARGIN_SECONDS * rate), (start - quiet) * window // 2)
+
+
+def clean_end(samples, rate, channels=1):
+    """``samples`` without a stray sound at their end (STRAY_SOUND_SECONDS, broken_breath), and the frames removed. A
+    take that ends in a sound which is no stray one keeps it and fades out over END_FADE_SECONDS; one that ends in
+    silence stays."""
+    total = len(samples) // channels
+    span = min(total, rate)
+    runs = silent_runs(samples[(total - span) * channels:], rate, channels)
+    if not total or runs and sum(runs[-1]) == span:
+        return samples, 0
+    for start, length in reversed(runs):
+        sound = span - start - length
+        if sound > STRAY_SOUND_SECONDS * rate:
+            break
+        # A silence that opens the recording has no speech before it: the short sound is all there is.
+        if length >= STRAY_AFTER_SECONDS * rate and (start or span < total):
+            removed = sound + round(STRAY_MARGIN_SECONDS * rate)
+            return samples[:(total - removed) * channels], removed
+    if removed := broken_breath(samples, rate, channels):
+        return samples[:(total - removed) * channels], removed
+    result, fade = array("h", samples), min(total, round(END_FADE_SECONDS * rate))
+    for frame in range(fade):
+        for index in range((total - fade + frame) * channels, (total - fade + frame + 1) * channels):
+            result[index] = round(result[index] * (fade - 1 - frame) / fade)
+    return result, 0
 
 
 def output_loudness(stderr):
@@ -316,7 +389,7 @@ def clear_stale_mixes(*folders: Path) -> None:
 
 def assemble(script: EpisodeScript, paths: list[Path], output: Path,
              *, max_seconds: float | None = None, language: str = "de-DE", labels: dict | None = None,
-             pauses=None, progress=None, trim_pauses=(), units=None, tempo=1.0, music=None,
+             pauses=None, progress=None, trim_pauses=(), clean_ends=False, units=None, tempo=1.0, music=None,
              scratch: Path | None = None) -> list[Path]:
     """Mix, measure and encode one episode into one MP3; ``progress(step, done, total)`` reports each step.
 
@@ -330,6 +403,8 @@ def assemble(script: EpisodeScript, paths: list[Path], output: Path,
     ``trim_pauses`` names the segments whose spoken text carries a pause tag: their recording's silences over 1.5 s
     are cut to 1.2 s, since a <long pause> left up to 7.3 s of dead air in the 29 Sep exports. Other recordings stay
     as recorded.
+
+    ``clean_ends`` cuts the stray sound at the end of a recording (clean_end), for ElevenLabs' passages.
 
     ``tempo`` under 1 slows every recording with its pitch kept (FFmpeg atempo, LanguagePace) before the pauses go in,
     so the pauses keep their length and the timeline and chapters are measured on the slowed audio.
@@ -374,10 +449,15 @@ def assemble(script: EpisodeScript, paths: list[Path], output: Path,
                 with wave.open(str(normalized), "rb") as stream:
                     frames = stream.getnframes()
                     start = position
-                    peak = trimmed = 0
-                    if any(member.segment_id in trim_pauses for member in members):
-                        samples, trimmed = shortened_silences(array("h", stream.readframes(frames)), 44100, channels=2)
-                        frames -= trimmed
+                    peak = trimmed = stray = 0
+                    tagged = any(member.segment_id in trim_pauses for member in members)
+                    if tagged or clean_ends:
+                        samples = array("h", stream.readframes(frames))
+                        if clean_ends:
+                            samples, stray = clean_end(samples, 44100, channels=2)
+                        if tagged:
+                            samples, trimmed = shortened_silences(samples, 44100, channels=2)
+                        frames -= stray + trimmed
                         peak = max(max(samples, default=0), -min(samples, default=0))
                         target.writeframesraw(samples.tobytes())
                     while chunk := stream.readframes(44100):
@@ -420,6 +500,7 @@ def assemble(script: EpisodeScript, paths: list[Path], output: Path,
                     "end_seconds": position / 44100,
                     "pause_ms": pause_ms, "pause_reason": reason,
                     **({"trimmed_silence_ms": round(trimmed * 1000 / 44100)} if trimmed else {}),
+                    **({"stray_end_ms": round(stray * 1000 / 44100)} if stray else {}),
                 })
         report("loudness", len(paths), len(paths))
         levels = loudness_of(mixed)
@@ -490,6 +571,7 @@ def assemble(script: EpisodeScript, paths: list[Path], output: Path,
         **({"tempo": tempo} if tempo != 1.0 else {}),
         "applied_pause_seconds": round(sum(row["pause_ms"] for row in timeline) / 1000, 3),
         "trimmed_silence_seconds": round(sum(row.get("trimmed_silence_ms", 0) for row in timeline) / 1000, 3),
+        **({"stray_ends_cut": sum("stray_end_ms" in row for row in timeline)} if clean_ends else {}),
         "chapters_embedded": bool(chapters) and [c["title"] for c in written_chapters] == [c["title"] for c in chapters],
         "ai_marking": marking, "ai_marking_embedded": all(tags.get(key) == value for key, value in marking.items()),
         **({"music": {**music["credit"], "gain_db": round(music_gain, 2), "places": len(places)}} if music else {}),

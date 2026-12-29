@@ -176,7 +176,10 @@ def run_probe(root: Path, *, kind: str | None = None,
         return execute_stages(root, manifest, path, actions)
 
 
-def execute_stages(root: Path, manifest: RunManifest, path: Path, actions: dict, *, stop_after=None) -> RunManifest:
+def execute_stages(root: Path, manifest: RunManifest, path: Path, actions: dict, *, stop_after=None,
+                   may_start=None) -> RunManifest:
+    """Run the stages in order from the first without valid outputs. ``may_start(stage)`` is asked before each one and
+    may wait for its turn; False leaves the run pending there, to be resumed (a series run, series_chain.py)."""
     def save():
         manifest.updated_at = now()
         write_yaml(path, manifest.model_dump(mode="json"))
@@ -194,6 +197,10 @@ def execute_stages(root: Path, manifest: RunManifest, path: Path, actions: dict,
             return manifest
         if not invalidate_following and outputs_valid(root, record):
             continue
+        if may_start is not None and not may_start(name):
+            manifest.status = "pending"
+            save()
+            return manifest
         if not invalidate_following:
             for following in list(manifest.stages.values())[index:]:
                 following.status = "pending"

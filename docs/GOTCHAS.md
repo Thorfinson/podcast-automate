@@ -2,7 +2,7 @@
 title: Gotchas
 doc_type: gotchas
 status: current
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-29
 ---
 
 # Gotchas
@@ -309,6 +309,9 @@ stage docs, unknowns in the verification list of the [MVP acceptance plan](specs
   `publish_kit.v1` has no transparency note (D-154), so it is no longer shown or zipped (`publish_kit.KIT_VERSION`).
   Make the kit again ("Companion material" („Begleitmaterial“) or `pla publish-kit`); its saved descriptions are reused without a model call.
   ([Exports and listening sheet](AUDIO.md#exports-and-listening-sheet))
+- ✓ **Between two passages an ElevenLabs recording has a short sound like a cut-off word:** the take started on the
+  next passage's text, which it gets as context. Since 2026-12-29 assembly cuts it; an older recording is rid of it
+  when it is approved again, from the cache and without credits. ([Stray sounds](AUDIO.md#stray-sounds-at-a-passages-end))
 
 ## Logs and security
 

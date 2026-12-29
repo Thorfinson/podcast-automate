@@ -22,7 +22,9 @@ SERIES_REVIEW_VERSION = "series_review.v1"
 # v3 (2026-10-02): a failing check names its episodes and whether it is a source limit, and the re-check after a
 # correction round is told the previous checks and the episodes the round changed. Coverage asks for each episode's
 # core findings only (supporting_finding_ids are optional), and the terminology rule is the project's own.
-SERIES_REVIEW_PROMPT = "series_review.v4-core"
+# v5 (2026-12-28): the call gets the spoken turns without their receipts (spoken_turns).
+# v6 (2026-12-29): a device most episodes share, such as the hosts' bets, is named in the warnings.
+SERIES_REVIEW_PROMPT = "series_review.v6-devices"
 # One bounded cross-episode repair. A second failure is a decision for the operator.
 MAX_SERIES_REPAIRS = 1
 CRITERIA = ("coverage", "prerequisites", "progression", "deferred_questions", "synthesis", "arc")
@@ -239,6 +241,17 @@ def require_passing_series(report):
                        code="series_review_failed", status="blocked")
 
 
+def spoken_turns(script):
+    """A script as the review reads it: every turn in full, with its id, its speaker and the planned findings it
+    develops (coverage names findings only by id). Chapter and scene ids, pauses and corpus sections stay out: they were
+    checked per episode, and with them two series of 19 and 21 episodes passed the model's window at 1.9 and 2.1 million
+    characters, half of them not spoken (2026-12-28)."""
+    return {"episode_id": script.episode_id, "title": script.title, "segments": [
+        {"segment_id": segment.segment_id, "speaker_id": segment.speaker_id, "text": segment.text,
+         **({"knowledge_refs": segment.knowledge_refs} if segment.knowledge_refs else {})}
+        for segment in script.segments]}
+
+
 def series_report(config, plan, scripts, input_hash, invoke, repairs=0, scope=None):
     """One review of the whole collection; a partial selection gets no whole-series verdict.
 
@@ -262,7 +275,7 @@ def series_report(config, plan, scripts, input_hash, invoke, repairs=0, scope=No
                         "criteria": list(criteria), "plan": plan.model_dump(),
                         **({"previous_checks": scope["previous_checks"], "changed_episodes": scope["changed_episodes"]}
                            if scope else {}),
-                        "scripts": [s.model_dump() for s in scripts]}, ensure_ascii=False))
+                        "scripts": [spoken_turns(s) for s in scripts]}, ensure_ascii=False, separators=(",", ":")))
         review = corrected_call(invoke, prompt, SeriesReview, SERIES_REVIEW_PROMPT,
                                 lambda answer: validate_answer(answer, scripts, criteria, scope))
         report.update(review=review.model_dump(), status=verdict_status(review, scope), criteria=list(criteria),

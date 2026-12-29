@@ -46,6 +46,7 @@ from .subscriptions import parse_iso
 from .script_artifacts import SPOKEN_WORDS_PER_MINUTE, run_rate
 from .scripting import (REVISION_MINUTES, next_episode, outline_episodes as outline_rows, outline_hash,
                         outline_series_review, script_metrics, style_notes)
+from .series_chain import leave_runs, series_state
 from .elevenlabs_speech import account_voices
 from .speech_takes import recording_view
 from .speech import (ELEVENLABS_PROVIDER, OWN_AUDIO, AudioChoice, GEMINI_VOICES, PASSAGE_PROVIDERS, QWEN_VOICES, REMOTE_PROVIDERS,
@@ -60,7 +61,7 @@ from .spoken_forms import (SpokenForms, fitting_overrides, load_forms, report as
                            with_override)
 from .studio_progress import memo
 from .studio_messages import clean, language_of, paths_only, user_text
-from . import project_versions, provided_works, studio_allowances, studio_settings, studio_text, subscriptions
+from . import project_versions, provided_works, research_extension, studio_allowances, studio_settings, studio_text, subscriptions
 from .studio_text import Localized, t
 from . import key_store
 from .key_store import Vault
@@ -532,6 +533,20 @@ def reached_limit(job, code):
     return None
 
 
+def interrupted_run(path):
+    """A run whose worker is gone: the stage it was in is open again."""
+    manifest = RunManifest.model_validate(read_yaml(path))
+    if manifest.status == "running":
+        manifest.status = "pending"
+        for stage in manifest.stages.values():
+            if stage.status == "running":
+                stage.status = "pending"
+                stage.error = Failure(code="interrupted", message="Angehalten. Gespeicherten Stand fortsetzen.")
+        manifest.updated_at = now()
+        write_yaml(path, manifest.model_dump(mode="json"))
+    return manifest
+
+
 def record_interruption(root, *, expected_job_id=None, audio_job_id=None, message=None, shared=None, crash_detail=None):
     """Persist an interruption after the owned worker and its children have exited."""
     with project_lock(root, shared=bool(audio_job_id) if shared is None else shared):
@@ -545,16 +560,12 @@ def record_interruption(root, *, expected_job_id=None, audio_job_id=None, messag
         if run:
             path = manifest_path(root, run["run_id"])
             if path.is_file():
-                manifest = RunManifest.model_validate(read_yaml(path))
-                if manifest.status == "running":
-                    manifest.status = "pending"
-                    for stage in manifest.stages.values():
-                        if stage.status == "running":
-                            stage.status = "pending"
-                            stage.error = Failure(code="interrupted", message="Angehalten. Gespeicherten Stand fortsetzen.")
-                    manifest.updated_at = now()
-                    write_yaml(path, manifest.model_dump(mode="json"))
-                job["run"] = manifest.model_dump(mode="json")
+                job["run"] = interrupted_run(path).model_dump(mode="json")
+        if not audio_job_id and writes_series(job):
+            # The runs the series had begun ahead stopped with it (series_chain, D-293).
+            for ahead in [manifest_path(root, run_id) for run_id in leave_runs(root)]:
+                if ahead.is_file():
+                    interrupted_run(ahead)
         job.update(status="interrupted", finished_at=now())
         stored_message(job, t("server.job.stopped") if message is None else message)
         if crash_detail:
@@ -625,7 +636,8 @@ class BriefProposal(Contract):
     central_question: str = Field(min_length=1, max_length=2000)
     prior_knowledge: str = Field(max_length=3000)
     depth_request: str = Field(min_length=1, max_length=6000)
-    focus_questions: list[str] = Field(max_length=20)
+    # With the central question no more than one discovery takes (research_models.MAX_SEARCH_QUESTIONS).
+    focus_questions: list[str] = Field(max_length=31)
     excluded_topics: list[str] = Field(max_length=20)
     language: Literal["de-DE", "en-US"] | None = None
     target_total_minutes: int | None = Field(default=None, ge=1, le=10000)
@@ -1363,6 +1375,14 @@ class Studio:
                 saved = read_json(manifest_path(root, data["run"]["run_id"]).parent / "progress.json")
                 if isinstance(saved, dict) and "total_segments" in saved:
                     data["progress"] = saved
+        if data and audio_job_id is None and not light and data.get("status") == "running" and writes_series(data):
+            # The episodes the series works on beside the one the job shows (series_chain, D-293).
+            series = series_state(root)
+            if series.get("outline") == job_outline(root, data):
+                data["series_ahead"] = [{key: row.get(key) for key in ("episode", "state")}
+                                        for row in series.get("runs") or [] if row.get("state") != "stopped"
+                                        and row.get("run_id") != (data.get("run") or {}).get("run_id")]
+                data["series_stopping"] = series.get("stopping") is True
         if data and (data.get("run") or {}).get("kind") in {"script", "research"} and not light:
             run = data["run"]
             work = manifest_path(root, run["run_id"]).parent
@@ -2313,6 +2333,8 @@ class Studio:
                 "approval_config_hash": approval_hash(config),
                 # The version number and the starting library a new version brought along (project_versions).
                 "version": project_versions.view(root),
+                # Focus questions added since the finished research, which a run can research beside its answers (D-292).
+                "extension": research_extension.offer(root, config),
                 "text": studio_settings.text_data(root, TextChoice().model_dump()),
                 # The settings page's values hold for every project (studio_settings); the page links there.
                 "settings_global": studio_settings.load(root) is not None,
@@ -2804,7 +2826,13 @@ class Studio:
                           "resume", "check", "expression", "publish_kit"}:
             raise AppError(t("server.start.unknown"), code="invalid_action")
         payload = {"action": action, "message": str(data.get("message", ""))[:12000]}
-        if action == "research" and data.get("seed_corpus") is True:
+        if action == "research" and data.get("extend") is True:
+            # The added focus questions only, beside the finished run's answers (research_extension, D-292).
+            extension = research_extension.offer(root, load_project(root))
+            if extension is None:
+                raise AppError(t("server.start.extension"), code="extension_brief_changed")
+            payload["extend"] = extension["run_id"]
+        elif action == "research" and data.get("seed_corpus") is True:
             payload["seed_corpus"] = True
         if (self.key and self.key in payload["message"]) or re.search(r"sk-or-[A-Za-z0-9_-]{12,}", payload["message"]):
             raise AppError(t("server.start.credential.openrouter"), code="credential_in_prompt")
@@ -3162,8 +3190,8 @@ class Studio:
 
     def stop_after(self, project, data):
         """„Nach dieser Folge anhalten“ (D-207): the running job that writes the remaining episodes ends once the episode
-        it writes now is published and read for its tags; ``enabled: false`` takes the wish back. The worker looks for
-        it between two episodes (studio_worker.write_in_order). The wish names the series' outline, so it outlives the
+        it writes now is published and read for its tags; ``enabled: false`` takes the wish back. The series looks for
+        it when an episode is published, and begins nothing ahead while it stands (series_chain). The wish names the series' outline, so it outlives the
         job asked (carry_stop_after)."""
         root = self.root(project)
         if data.get("enabled", True) is False:

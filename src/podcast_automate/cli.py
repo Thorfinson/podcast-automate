@@ -93,6 +93,9 @@ def build_parser() -> argparse.ArgumentParser:
     research.add_argument("--seed-corpus", metavar="RUN_ID",
                           help="Offer the stored sources of an earlier research run as a starting library; chosen ones "
                                "are copied instead of fetched again, and the search still runs anew")
+    research.add_argument("--extend", metavar="RUN_ID",
+                          help="Research only the focus questions added to the brief since this finished research run; "
+                               "its verified answers and sources are taken over into the new run")
     research.add_argument("--backend", choices=("codex_cli", "claude_code", "claude_api", "openrouter", "auto"),
                           help="Text provider of the research; default the project's text_backend (pla init writes "
                                "auto), auto switches on an empty quota, "
@@ -574,6 +577,7 @@ def run_command(args) -> int:
                                         run_id=getattr(args, "run_id", None),
                                         reuse_sources=getattr(args, "reuse_sources", None),
                                         seed_corpus=getattr(args, "seed_corpus", None),
+                                        extend=getattr(args, "extend", None),
                                         backend=backend, model=getattr(args, "model", None),
                                         reasoning_effort=getattr(args, "reasoning_effort", None),
                                         plan_review="auto" if getattr(args, "approve_plan", False) else "required",

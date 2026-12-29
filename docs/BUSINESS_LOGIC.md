@@ -2,7 +2,7 @@
 title: Business logic
 doc_type: business-logic
 status: current
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-25
 covers:
   - src/podcast_automate/provider_pool.py
   - src/podcast_automate/subscriptions.py
@@ -47,7 +47,9 @@ commands: [PRODUCT](PRODUCT.md#commands)).
   handles all planned episodes; `--episode ep_001` pulls one script forward for editorial reading. A new `script`
   call plans anew; `resume` keeps the stored plan and the valid drafts. The Studio plans in one run and writes the
   series one episode per run, in order, from the approved outline
-  ([SCRIPTS](SCRIPTS.md#writing-a-series-in-order); why: D-184).
+  ([SCRIPTS](SCRIPTS.md#writing-a-series-in-order); why: D-184). A job for all remaining episodes has up to three of
+  these runs open at once, each with its own budget; a stop of one lets the others finish their stage and begin no
+  other ([SCRIPTS](SCRIPTS.md#overlapping-episodes); why: D-293).
 - An `episode_audio` run records exactly one episode; only `--approve-audio` starts generation, assembly, check and
   export ([Human approvals](#human-approvals)). Exporting publishes nothing automatically.
 - `series_review`, a fourth run kind, reviews the scripts of a published script run afterwards (`pla series-review`)
@@ -317,6 +319,10 @@ and stored fields: [RESEARCH](RESEARCH.md#scope-check-and-plan-approval)).
   agent an episode as good as twelve did at half the research calls. A higher cap at the approval plans again
   ([RESEARCH](RESEARCH.md#re-cutting-the-plan-to-n-sub-questions)). A trial's own cap and a requested cap replace
   this bound; a plan saved before keeps its allowance. (why: D-183)
+- **A run that adds questions to a finished research** counts only what is its own: the bound holds per added focus
+  question, and the projection, the source and search limits and `research/calibration.json` leave out the
+  sub-questions, sources and search rounds of the finished run (`earlier_tasks` in the projection;
+  [RESEARCH](RESEARCH.md#adding-questions-to-a-finished-research); why: D-292).
 - Planning receives the smaller number. A larger plan is requested again up to twice with this hint; then the minimum
   projection decides. The Studio and the question report show this experience value next to the minimum need.
 - **Sources and search rounds** are projected for the run's end the same way: used so far plus the open sub-questions

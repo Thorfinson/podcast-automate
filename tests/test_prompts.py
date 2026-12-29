@@ -83,6 +83,11 @@ class PromptFileTests(unittest.TestCase):
         self.assertNotIn("tokenizer", prompts.text("continuity"))
         self.assertNotIn("map", prompts.text("plain_language").split())
 
+    def test_the_series_review_names_a_device_most_episodes_share_without_failing_it(self):
+        """2026-12-29: 94 of 104 episodes mentioned a bet between the hosts, and no review said so (D-298)."""
+        text = " ".join(instructions("series_review").split())
+        self.assertIn("repetition belongs in warnings. So does a device of the telling that carries most episodes", text)
+
     def test_the_studio_prompts_take_the_interface_language_from_their_input(self):
         """D-152: the chat partner and the status brief follow the Studio's interface language. The partner reads the
         settings page's name from its payload instead of a German label in its text; the brief names its language."""

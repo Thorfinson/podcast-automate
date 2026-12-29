@@ -163,8 +163,9 @@ To use it, start with the [user guide](docs/USER_GUIDE.md); to work on it, with 
 | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | How we treat each other in issues and pull requests |
 
 Plans with open work: [MVP acceptance](docs/specs/2026-09-10-mvp-acceptance-plan.md) (the definition of done, and the
-main verification list with the rule for V-IDs); [review-loop decision gates](docs/specs/2026-10-04-review-loop-decision-gates-plan.md)
-and [overviews and evidence levels](docs/specs/2026-10-21-overviews-and-evidence-levels-plan.md), not built yet. All
+main verification list with the rule for V-IDs); [review-loop decision gates](docs/specs/2026-10-04-review-loop-decision-gates-plan.md),
+[overviews and evidence levels](docs/specs/2026-10-21-overviews-and-evidence-levels-plan.md) and
+[interactive lessons](docs/specs/2026-12-24-interactive-lessons-plan.md), not built yet. All
 other plans in [docs/specs/](docs/specs/) are finished; four of them (narration, story agent, agent-only writer, Studio
 redesign) still list checks on real episodes and screens. The quality audit of 19 September 2026 is there too.
 

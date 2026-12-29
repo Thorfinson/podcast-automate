@@ -5,3 +5,12 @@ its evidence: it is grounded when a cited section holds it, attributed as the se
 a missing knowledge_ref is no defect when source_refs name a section that holds the statement. In its
 claim check, a segment that cites only sections is preserved or drift against them, with finding_ids
 empty and the sections you compared in source_refs, never no_research_claim.
+The story agent also read the published text of every earlier episode; you get only their outlines and
+summaries. So you cannot check what a segment recalls of them, such as a quoted line, a scene, a person or
+study told about there, a promise, a running joke or a bet. That is no defect. Never raise an issue or an
+advisory because your material does not show such a callback, never return drift for it, and never ask to
+make it vaguer, to leave out the episode's number or to introduce again what the hosts already know. The
+rule against quoting or reconstructing an earlier episode's examples binds a writer who knows only its
+summary, not this one, and the series review compares the episodes in full. A callback is still an issue
+when it contradicts the material you are given, and what it states about the world still needs its finding
+or section like any other statement.

@@ -59,6 +59,27 @@ class SeriesReviewTests(unittest.TestCase):
         self.assertEqual(report["episode_ids"], ["ep_001", "ep_002"])
         self.assertFalse(report["human_reviewed"])
 
+    def test_the_call_reads_every_spoken_turn_without_its_receipts(self):
+        """2026-12-28: the whole scripts, receipts included, passed the model's window for series of 19 and 21 episodes
+        (1.9 and 2.1 million characters), and no such series could be reviewed. What is spoken and which planned
+        findings it develops still goes in complete."""
+        segment = self.scripts[0].segments[0]
+        segment.source_refs = ["src_0123456789abcdef#sec_0123456789abcdef"]
+        payloads = []
+
+        def invoke(prompt, schema, version):
+            payloads.append(prompt.splitlines()[-1])
+            return self.invoke(prompt, schema, version)
+        self.assess(invoke=invoke)
+        sent = json.loads(payloads[0])["scripts"]
+        self.assertEqual([[(turn["segment_id"], turn["speaker_id"], turn["text"], turn.get("knowledge_refs", []))
+                           for turn in script["segments"]] for script in sent],
+                         [[(s.segment_id, s.speaker_id, s.text, s.knowledge_refs) for s in script.segments]
+                          for script in self.scripts])
+        self.assertTrue(any(turn.get("knowledge_refs") for script in sent for turn in script["segments"]))
+        for receipt in ("pause_after_ms", "scene_id", "chapter_id", "source_refs", "sec_0123456789abcdef"):
+            self.assertNotIn(receipt, json.dumps(sent))
+
     def test_partial_run_never_calls_reviewer_or_claims_complete_series(self):
         self.assess(scripts=self.scripts[:1])
         self.assertEqual(self.calls, 0)

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,7 +36,7 @@ from .script_models import MAX_EPISODE_MINUTES, EpisodePlan, SeriesPlan
 from .script_pipeline import ScriptRun  # noqa: F401
 from .series_review import (SERIES_REVIEW_VERSION, SeriesReview, reviewed_scripts, round_scope, series_issues,
                             series_report)
-from .story_agent import story_entry
+from .story_agent import TARGET_SHARE, agent_length, draft_length, story_entry
 from .sources import cited_documents
 from .storage import (bound_brief, digest, file_hash, load_project, project_hash, project_lock, read_yaml, write_json,
                       write_yaml)
@@ -191,9 +193,27 @@ def resumed_run(root, run_id):
             "speaking_rate": saved_inputs.get("speaking_rate"), "episode_minutes": saved_inputs.get("episode_minutes")}
 
 
-def revision_inputs(root, revise, feedback, research_id, dossier, roles=TWO_HOSTS, minutes=None):
+def published_floor(entry: EpisodePlan, published: EpisodeScript, rate: float) -> dict:
+    """The least words a revision without a length of its own is held to, as the revision's ``minimum_words``, where the
+    published script lies under the floor ``entry`` sets a draft at ``rate`` words a minute (D-296): the usual share of
+    the published words, so the correction may also drop a sentence. Empty where the script reaches the floor. The
+    target stays the plan's: a revision may still bring a short episode to its planned length.
+
+    2026-12-29: Transformer ep_017 was published with 8,294 words, trimmed by its review, and its plan's floor lay at
+    8,337. A revision keeps every segment its feedback does not name, so the correction of one turn stopped with
+    story_agent_failed after a finished session, and would have every time. A voice engine measured faster since the
+    episode was written raises the floor the same way, over the script checks' own share too."""
+    window = draft_length(agent_length(entry, rate), published, rate)
+    if window["words"] >= window["minimum_words"]:
+        return {}
+    return {"minimum_words": math.ceil(window["words"] * TARGET_SHARE)}
+
+
+def revision_inputs(root, revise, feedback, research_id, dossier, roles=TWO_HOSTS, minutes=None,
+                    rate=SPOKEN_WORDS_PER_MINUTE):
     """Reuse the approved plan of the latest published script for an editorial revision. ``minutes`` is the revision's
-    own length (REVISION_MINUTES): the episode it starts from carries it, the outline keeps its plan. ``roles`` are the
+    own length (REVISION_MINUTES): the episode it starts from carries it, the outline keeps its plan; without it a
+    published script under the plan's floor at the run's ``rate`` lowers that floor (published_floor). ``roles`` are the
     project's hosts today, which the new draft speaks; the published one is held to the hosts it was written for."""
     try:
         pointer = root / "episodes" / revise / "latest.json"
@@ -235,6 +255,7 @@ def revision_inputs(root, revise, feedback, research_id, dossier, roles=TWO_HOST
     revision = {"source_run_id": previous_id, "original_script": original.model_dump(), "feedback": feedback,
                 **({"entry": written.model_dump()} if written is not selected_entry else {}),
                 **({"published_hosts": list(spoken)} if set(spoken) != set(roles) else {}),
+                **(published_floor(written, original, rate) if minutes is None else {}),
                 "supplement_runs": list(dict.fromkeys(carried))}
     return inherited_plan, inherited_knowledge, revision
 
@@ -338,11 +359,12 @@ def approve_outline(root: Path, run_id: str, plan_hash: str) -> None:
                                                  "approved_at": datetime.now(timezone.utc).isoformat()})
 
 
-def new_run(root, research_id, dossier, *, episode, revise, feedback, roles=TWO_HOSTS, outline_run=None, minutes=None):
+def new_run(root, research_id, dossier, *, episode, revise, feedback, roles=TWO_HOSTS, outline_run=None, minutes=None,
+            rate=SPOKEN_WORDS_PER_MINUTE):
     inherited_plan = inherited_knowledge = revision = None
     if revise:
         inherited_plan, inherited_knowledge, revision = revision_inputs(root, revise, feedback, research_id, dossier, roles,
-                                                                        minutes=minutes)
+                                                                        minutes=minutes, rate=rate)
         episode = revise
     elif outline_run:
         inherited_plan, inherited_knowledge = outline_inputs(root, outline_run, research_id, dossier, episode)
@@ -350,7 +372,7 @@ def new_run(root, research_id, dossier, *, episode, revise, feedback, roles=TWO_
     return {"path": manifest_path(root, identifier), "manifest": None, "saved_backend": None,
             "execution": selected_execution(root), "episode": episode, "saved_inputs": None, "revision": revision,
             "series_review_version": SERIES_REVIEW_VERSION, "inherited_plan": inherited_plan,
-            "inherited_knowledge": inherited_knowledge,
+            "inherited_knowledge": inherited_knowledge, "speaking_rate": rate,
             # A new episode of an approved outline may be written at its own length (D-192); a revision carries its
             # length in its episode instead (revision_inputs).
             "episode_minutes": minutes if outline_run and not revise else None}
@@ -546,7 +568,8 @@ def require_plan_approval(root, work, manifest, plan_only, approved_plan_hash):
 def run_script(root: Path, *, episode: str | None = None, resume=False, run_id=None,
                revise: str | None = None, feedback="", backend=None, model=None, api_key=None,
                max_output_tokens=None, reasoning_effort=None, plan_only=False, outline_feedback="", approved_plan_hash=None,
-               jev_probe=False, probe_key=None, web_search=None, perplexity_key=None, outline_run=None, minutes=None):
+               jev_probe=False, probe_key=None, web_search=None, perplexity_key=None, outline_run=None, minutes=None,
+               place=None):
     """``minutes`` gives a revision (``revise``), or a new episode of an approved outline (``outline_run``), its own
     length instead of its plan's (revision_minutes, D-190, D-192).
     ``jev_probe`` asks Jev in the gap probe of a new run (jev.py); ``probe_key`` is the OpenRouter key for it,
@@ -554,9 +577,12 @@ def run_script(root: Path, *, episode: str | None = None, resume=False, run_id=N
     Perplexity (D-151), with ``perplexity_key`` or PERPLEXITY_API_KEY. The story agent writes every episode
     (story_agent.py, D-181, D-184), a revision too. ``outline_run`` with ``episode`` writes that episode of another
     run's approved outline without planning again (outline_inputs). A resumed run keeps the choices it started
-    with."""
+    with.
+    ``place`` is the run's place in a series written with overlap (series_chain.Member): it holds the project's lock and
+    names the latest run for all of its runs, says when a stage may begin and gives the drafts of the episodes before
+    this one."""
     root = root.resolve()
-    with project_lock(root):
+    with project_lock(root) if place is None else nullcontext():
         config = load_project(root)
         research_id, dossier, discovery, sources, context = load_research(root, config)
         if outline_feedback and not (resume and plan_only):
@@ -575,9 +601,7 @@ def run_script(root: Path, *, episode: str | None = None, resume=False, run_id=N
         state = resumed_run(root, run_id) if resume else new_run(root, research_id, dossier,
                                                                  episode=episode, revise=revise, feedback=feedback,
                                                                  roles=host_roles_of(config), outline_run=outline_run,
-                                                                 minutes=minutes)
-        if not resume:
-            state["speaking_rate"] = speaking_rate(root, config)
+                                                                 minutes=minutes, rate=speaking_rate(root, config))
         if jev_probe and resume and not state["execution"].jev_probe:
             raise AppError("Die Jev-Lückenprobe gilt nur für neue Skriptläufe; ein laufender behält seine Lückenproben.",
                            code="invalid_request", status="blocked")
@@ -608,7 +632,8 @@ def run_script(root: Path, *, episode: str | None = None, resume=False, run_id=N
         adapter = build_adapter(config, text_generation, api_key, perplexity_key)
         previous_outline, outline_feedback = outline_revision(root, work, manifest, outline_feedback)
         require_plan_approval(root, work, manifest, plan_only, approved_plan_hash)
-        write_json(root / "runs/latest.json", {"run_id": manifest.run_id})
+        if place is None:
+            write_json(root / "runs/latest.json", {"run_id": manifest.run_id})
         pipeline = ScriptRun(root=root, work=work, config=config, manifest=manifest, adapter=adapter,
                              input_hash=input_hash, research_id=research_id, dossier=dossier, discovery=discovery,
                              sources=titled_sources(sources, inputs.get("source_titles") or {}), context=context,
@@ -617,11 +642,13 @@ def run_script(root: Path, *, episode: str | None = None, resume=False, run_id=N
                              outline_feedback=outline_feedback, series_review_version=state["series_review_version"],
                              text_generation=text_generation, resume=resume, style_notes=notes, probe_key=probe_key,
                              speaking_rate=inputs.get("speaking_rate", SPOKEN_WORDS_PER_MINUTE),
-                             episode_minutes=inputs.get("episode_minutes"))
+                             episode_minutes=inputs.get("episode_minutes"),
+                             drafts=None if place is None else place.drafts)
         if not plan_only and (work / "series_plan.json").exists():
             pipeline.refresh_foundations(pipeline.selected()[1])
         return execute_stages(root, manifest, state["path"], pipeline.stages(),
-                              stop_after="planning" if plan_only else None)
+                              stop_after="planning" if plan_only else None,
+                              may_start=None if place is None else place.may_start)
 
 
 def series_review_target(root: Path, run_id: str) -> dict:

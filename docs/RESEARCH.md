@@ -68,6 +68,28 @@ A new research run can take the stored sources of an earlier research run as a s
 - The run still searches anew, including for newer sources, and records the library in `research_request.json` and its inputs; a resume keeps it.
 - A [new version](STUDIO.md#new-versions) of a project brings the old version's newest completed research run along as stored sources under that run's id, without the run itself (`version.json`, `project_versions.imported_library`; why: D-168). Until the version has a completed research run of its own, that is its starting library: `research.latest_research_run` returns it, the Studio offers it at the first research start, and `pla research <version> --seed-corpus <run_id>` accepts it although the version has no such run.
 
+### Adding questions to a finished research
+
+Focus questions added to the brief after a finished research are researched by a run of their own that keeps the
+answers already there (`pla research <project> --extend RUN_ID`; the button on the Studio's
+[research page](STUDIO.md#research-decisions-and-limits); `research_extension.py`; why: D-292).
+
+- It works when the brief differs from the finished run's only by focus questions added after the ones it had, so every
+  earlier requirement keeps its id. After any other change (`extension_brief_changed`), and for an unfinished run or
+  one with the written dossier of older runs (`extension_run_unsuitable`), start a new research.
+- The new run copies the finished run's sources and takes its verified answers over; the finished run stays unchanged.
+  Its first search covers only the added questions and sees the sources already there. A source the finished run left
+  out for its source limit may be read now.
+- The plan holds only the added questions' sub-questions and waits for approval like any other. Projection, limits and
+  the values measured for the next run count only this run's own sub-questions, sources, search rounds and calls
+  ([Research projection](BUSINESS_LOGIC.md#research-projection)).
+- An earlier synthesis that answers the central question takes the new answers up: once they are verified, it is
+  answered and reviewed again. So is any other earlier answer that fails today's rules.
+- The overall assessment is a follow-up round on the finished run's last one, and the dossier is assembled from the
+  earlier and the new answers. Residual objections of the finished run are open again.
+- `research_request.json` names the finished run under `extends`; a resume keeps it, and stops (`inputs_changed`) if
+  that run's answers changed meanwhile. A run that added questions can itself be added to.
+
 ## Pipeline
 
 ### What a research run does

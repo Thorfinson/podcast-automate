@@ -337,6 +337,8 @@ const writesSeries=j=>j?.action==="episodes"||(j?.action==="resume"&&j?.series==
 const expectedJob=j=>j?.id?` data-expected-job="${escape(j.id)}"`:"";
 const stopAfterControl=j=>{
   if(project?.stops_after_episode!==true||!writesSeries(j)||j.status!=="running"||j.external)return "";
+  // The series has ended its last episode or stopped; the runs begun ahead finish the step they are in (D-293).
+  if(j.series_stopping===true)return `<span class="hint">${t("job.series_stopping")}</span>`;
   return project.stop_after_episode
     ?`<span class="hint">${t("job.stop_after.set")}</span><button class="quiet small" data-action="stop_after" data-enabled="false"${expectedJob(j)}>${t("job.stop_after.cancel")}</button>`
     :`<button class="secondary small" data-action="stop_after" data-enabled="true"${expectedJob(j)}>${t("job.stop_after.button")}</button>`;
@@ -350,6 +352,11 @@ function heldRevisions() {
   const info=job?stopInfo(job):null, dead=!!info&&(info.kind==="dead"||!canResume(job,info));
   return `<div class="${dead?"note":"queue-held"}"><p${dead?"":' class="hint"'}>${t(dead?"revision_queue.held_dead":"revision_queue.held")}</p><button class="${dead?"":"secondary "}small" data-action="release-revisions" data-job-id="${escape(by.job_id)}" data-confirm="${t("revision_queue.release_confirm")}">${t("revision_queue.release")}</button></div>`;
 }
+// The episodes a series job works on beside the one it shows (D-293): the next is written while one is reviewed.
+const aheadRow=(j,id)=>j?.status==="running"?(j.series_ahead||[]).find(r=>r.episode===id):undefined;
+const aheadText=j=>j?.status!=="running"?"":(j.series_ahead||[]).map(r=>{
+  const number=(project?.outline?.plan?.episodes||[]).findIndex(e=>e.episode_id===r.episode)+1;
+  return number?t("job.ahead",{number,state:t(`job.ahead.${r.state}`)}):"";}).filter(Boolean).join(", ");
 const plannedTitle=id=>(project?.outline?.plan?.episodes||[]).find(e=>e.episode_id===id)?.title||id;
 function renderRevisionQueue() {
   const rows=project?.revision_queue||[];
@@ -1335,6 +1342,12 @@ function researchProviderTag() {
   if(provider==="auto")return t("research.tag.auto");
   return t("research.tag.with",{provider:asHtml(provider?providerNames[provider]||escape(provider):"Codex")});
 }
+// Focus questions added since the finished research (D-292): one click researches only them, beside its answers.
+function extensionOffer() {
+  const added=project?.extension;
+  if(!added?.questions?.length)return "";
+  return `<div class="note"><strong>${t("research.extension.title",{count:added.questions.length})}</strong><ul class="plain-list">${added.questions.map(question=>`<li>${escape(question)}</li>`).join("")}</ul><p class="hint">${t("research.extension.hint",{count:Number(added.answered)})}</p><div class="actions"><button data-action="research" data-extend="1" ${disabled()}>${t("research.extension.start")}</button></div></div>`;
+}
 // Research: while a run is open the ledger is the page; the finished dossier is a document with a table of contents.
 function renderResearch() {
   let html=heading(2);
@@ -1342,7 +1355,9 @@ function renderResearch() {
   html+='<div id="stop-card"></div>';
   const run=currentRun(), researching=run?.kind==="research"&&run.status!=="completed";
   const attachments=project.attachments?.length?`<section class="panel"><h2>${t("research.materials")}</h2><ul>${project.attachments.map(row=>`<li>${escape(row.name)}</li>`).join("")}</ul><p class="hint">${t("research.materials_hint")}</p></section>`:"";
-  const brief=`<section class="panel"><div class="panel-title"><h2>${t("research.sources")}</h2><span class="tag">${researchProviderTag()}</span></div><p>${t("research.saved_brief",{brief:asHtml(`<strong>${escape(project.config.central_question||project.config.topic)}</strong>`)})}</p><div class="actions">${researching?`<p>${t("research.running_hint")}</p>`:project.research?(project.outline?`<button data-step="2">${t("research.to_outline")}</button>`:`<button data-action="plan" ${disabled()}>${t("research.plan")}</button>`):`<button data-action="research" ${disabled()}>${t("research.start")}</button>`}</div>${(project.research||researching)?`<details class="restart-options"><summary>${t("research.restart")}</summary><p>${t(researching?"research.restart_running":"research.restart_hint")}</p><label class="check"><input type="checkbox" id="seed-corpus" checked> ${t("research.seed_corpus")}</label><button class="secondary" data-action="research" ${disabled()}>${t("research.again")}</button></details>`:`${project.version?.library?`<label class="check"><input type="checkbox" id="seed-corpus" checked> ${t("version.seed_library",{count:project.version.library.documents,version:project.version.library.from_version})}</label>`:""}<p class="hint">${t("research.automatic")}</p>`}</section>`;
+  // New questions come before the outline; a run in progress offers them only where it is started over.
+  const added=extensionOffer(), first=added&&!researching;
+  const brief=`<section class="panel"><div class="panel-title"><h2>${t("research.sources")}</h2><span class="tag">${researchProviderTag()}</span></div><p>${t("research.saved_brief",{brief:asHtml(`<strong>${escape(project.config.central_question||project.config.topic)}</strong>`)})}</p>${first?added:""}<div class="actions">${researching?`<p>${t("research.running_hint")}</p>`:project.research?(project.outline?`<button${first?' class="secondary"':""} data-step="2">${t("research.to_outline")}</button>`:`<button${first?' class="secondary"':""} data-action="plan" ${disabled()}>${t("research.plan")}</button>`):`<button data-action="research" ${disabled()}>${t("research.start")}</button>`}</div>${(project.research||researching)?`<details class="restart-options"><summary>${t("research.restart")}</summary>${researching?added:""}<p>${t(researching?"research.restart_running":"research.restart_hint")}</p><label class="check"><input type="checkbox" id="seed-corpus" checked> ${t("research.seed_corpus")}</label><button class="secondary" data-action="research" ${disabled()}>${t("research.again")}</button></details>`:`${project.version?.library?`<label class="check"><input type="checkbox" id="seed-corpus" checked> ${t("version.seed_library",{count:project.version.library.documents,version:project.version.library.from_version})}</label>`:""}<p class="hint">${t("research.automatic")}</p>`}</section>`;
   // The missing works stand beside a run in progress, and afterwards as long as the list is not empty.
   const works=researching||project.works?.missing?.length||project.works?.refused?.length||project.works?.provided?.length?worksPanel():"";
   if(researching||(!project.research&&project.job?.progress?.phase==="research"))
@@ -1490,11 +1505,13 @@ function seriesRow(e,i,outline) {
   const job=project.job, progress=job?.progress||{};
   const writing=job?.status==="running"&&(job.run?.kind==="script"||["script","episode","episodes","revise"].includes(job.action))&&
     (progress.current_episode?progress.current_episode===e.episode_id:outline.next_episode===e.episode_id);
-  const written=!!row?.run_id, voiced=!!published?.audio?.length;
-  const marks=["done",writing?"running":written?"done":"",written&&!writing?"done":"",voiced?"done":""];
+  const written=!!row?.run_id, voiced=!!published?.audio?.length, ahead=writing||written?undefined:aheadRow(job,e.episode_id);
+  const drafted=ahead?.state==="written"||ahead?.state==="reviewing";
+  const marks=["done",writing||(ahead&&!drafted)?"running":written||drafted?"done":"",written&&!writing?"done":ahead?.state==="reviewing"?"running":"",voiced?"done":""];
   const words={done:tp("series.mark.done"),running:tp("series.mark.running"),"":tp("series.mark.open")};
   const label=["plan","text","check","sound"].map((key,n)=>`${tp(`series.col.${key}`)} ${words[marks[n]]}`).join(", ");
   const action=writing?`<span class="chip running">${t("series.row.writing")}</span>`:
+    ahead?`<span class="chip running">${t(`job.ahead.${ahead.state}`)}</span>`:
     voiced?`<button class="secondary small" data-open-episode="${id}" data-open-page="${PAGE.audio}">${t("series.row.listen")}</button>`:
     published?`<button class="secondary small" data-open-episode="${id}" data-open-page="${PAGE.scripts}">${t("series.row.read")}</button>`:"";
   const chapters=e.scenes.length?`<details class="episode-chapters"><summary>${t("series.chapters",{count:e.scenes.length})}</summary><ol class="chapters">${e.scenes.map((sc,n)=>`<li><span>${String(n+1).padStart(2,"0")}</span><div><strong>${escape(sc.title)}</strong><p>${escape(sc.question)}</p><details><summary>${t("outline.explained")}</summary>${sc.explanation_steps.map(x=>`<p>${escape(x)}</p>`).join("")}</details></div></li>`).join("")}</ol>${e.deferred_questions.length?`<details><summary>${t("outline.deferred")}</summary>${e.deferred_questions.map(q=>`<p>${escape(q)}</p>`).join("")}</details>`:""}</details>`:"";
@@ -3354,6 +3371,8 @@ function planRising(p) {
     if(Number.isInteger(raise[key])&&raise[key]>Number(current||0))rising[key]=raise[key];
   return rising;
 }
+// An extension's plan holds the new sub-questions only; the earlier research's answers stay beside them (D-292).
+const planEarlier=p=>Number(p?.earlier_tasks)>0?`<p class="hint">${t("plan.earlier",{count:Number(p.earlier_tasks)})}</p>`:"";
 // The plan in one plain sentence (D-155): hours, calls, sources and search rounds, and whether that fits the limits
 // or which of them rise. A projection written before 2026-10-07 names no sources or rounds and keeps its summary.
 function planSentence(p) {
@@ -3374,7 +3393,7 @@ function renderPlanReview(job, runId) {
   const search=current&&"sources_per_task" in p?` ${t("plan.search_basis",{sources:number(p.sources_per_task),rounds:number(p.search_rounds_per_task),source:calibrationSources[p.search_rates_source]||tp("calibration.default")})}`:"";
   const basis=`<p class="hint">${t("plan.basis",{per:Number(p.expected_calls_per_task),source:calibrationSources[p.expected_calls_source]||tp("calibration.default"),closing:Number(p.closing_calls),duration_source:calibrationSources[p.seconds_per_call_source]||tp("calibration.default"),limit:Number(p.approved_limit),used:Number(p.used)})}${p.within_limit===false&&!raising?` ${t("plan.not_enough")}`:""}${search}</p>`;
   const cost=current&&p.cost?.expected_total_usd!=null?`<p class="hint">${t("plan.cost_line",{cost:`${tp("plan.cost",{cost:usd(p.cost.expected_total_usd)})}${p.cost.limit_usd?` ${tp("plan.cost_limit",{limit:usd(p.cost.limit_usd)})}`:""}`})}</p>`:"";
-  if(review.approved)return `<section class="plan-review"><strong>${t("plan.approved_title")}</strong><p>${planSentence(p)}</p>${cost}${basis}<p class="hint">${t("plan.approved_hint",{resume:quoted(tp("button.resume"))})}${review.approval?.max_tasks?` ${t("plan.cap_requested",{count:Number(review.approval.max_tasks)})}`:""}</p><div class="actions"><button data-action="resume" data-run-id="${escape(runId)}" ${running()?"disabled":""}>${t("button.resume")}</button></div></section>`;
+  if(review.approved)return `<section class="plan-review"><strong>${t("plan.approved_title")}</strong><p>${planSentence(p)}</p>${planEarlier(p)}${cost}${basis}<p class="hint">${t("plan.approved_hint",{resume:quoted(tp("button.resume"))})}${review.approval?.max_tasks?` ${t("plan.cap_requested",{count:Number(review.approval.max_tasks)})}`:""}</p><div class="actions"><button data-action="resume" data-run-id="${escape(runId)}" ${running()?"disabled":""}>${t("button.resume")}</button></div></section>`;
   const caps=(p.plan_caps||[]).map(Number).filter(Number.isInteger);
   const capNote=caps.length&&Number(p.tasks)>Math.min(...caps)?`<p class="note">${t("plan.cap_note",{cap:Math.min(...caps)})}</p>`:"";
   // A projection without raise_to (before 2026-10-07) keeps the separate call-limit button: the remaining calls and a
@@ -3384,7 +3403,7 @@ function renderPlanReview(job, runId) {
   // A plan the brief's focus questions bounded may be planned again with more sub-questions too (D-183).
   const content=Number(p.content_cap)>0;
   const contentNote=content?`<p class="hint">${t("plan.content_cap",{cap:Number(p.content_cap)})}</p>`:"";
-  return `<section class="plan-review"><strong>${t("research_q.phase.awaiting_plan_approval")}</strong><p>${planSentence(p)}</p>${cost}${basis}${capNote}${contentNote}
+  return `<section class="plan-review"><strong>${t("research_q.phase.awaiting_plan_approval")}</strong><p>${planSentence(p)}</p>${planEarlier(p)}${cost}${basis}${capNote}${contentNote}
     <div class="field"><label for="plan-max-tasks">${t(content?"plan.cap_label_content":"plan.cap_label")}</label><input id="plan-max-tasks" type="number" inputmode="numeric" min="1"${content?"":` max="${Number(p.tasks)}"`} step="1" placeholder="${Number(p.tasks)}"></div>
     <div class="actions"><button data-action="approve-plan" data-run-id="${escape(runId)}"${attributes} data-then-resume="1" ${running()?"disabled":""}>${t(raising?"plan.approve_raise":"plan.approve")}</button>${raise>Number(p.approved_limit)?`<button class="secondary" data-action="approve-calls" data-run-id="${escape(runId)}" data-model-calls="${raise}">${t("research_q.raise",{count:raise})}</button>`:""}</div>
     <p class="hint">${t("plan.hint")}${raising?` ${t("plan.cap_no_raise")}`:""}</p></section>`;
@@ -3907,7 +3926,8 @@ function renderJobView() {
   const tone=active?"running":info?stopTone(info):"done";
   const calls=(Number.isSafeInteger(job.progress?.model_call_limit)&&job.progress.model_call_limit>0?` · ${t("job.calls",{used:Number(job.progress.model_calls||0),limit:job.progress.model_call_limit})}`:"")+
     (job.progress?.cost_spent_usd!==undefined?` · ${job.progress.cost_limit_usd?t("job.cost_limit",{spent:usd(job.progress.cost_spent_usd),limit:usd(job.progress.cost_limit_usd)}):t("job.cost",{spent:usd(job.progress.cost_spent_usd)})}`:"");
-  const meta=active&&job.started_at?` · ${t("nav.hint.since",{elapsed:elapsedText(job.started_at)})}${calls}`:
+  const beside=aheadText(job);
+  const meta=active&&job.started_at?` · ${t("nav.hint.since",{elapsed:elapsedText(job.started_at)})}${calls}${beside?` · ${t("job.beside",{episodes:beside})}`:""}`:
     !active&&job?.stopped_after_episode&&job.next_episode?` · ${t("job.stop_after.done",{episode:plannedTitle(job.next_episode)})}`:"";
   const lastLine=active?(job.progress?.model_trace?.lines||[]).at(-1):null;
   const audioNote=audioRunning.length?(step!==PAGE.audio?`<button class="quiet small status-link" data-step="${PAGE.audio}">${audioJobSummary()} →</button>`:`<span class="hint">${audioJobSummary()}</span>`):"";
@@ -4597,7 +4617,9 @@ document.addEventListener("click",event=>{
       extra.language=setupSelection().config.language;extra.approve_samples=true;
       await storeKey();
     }
-    if(action==="research"&&$("seed-corpus")?.checked)extra.seed_corpus=true;
+    // An extension takes the finished run's sources over by itself; the starting library is a new run's choice.
+    if(action==="research"&&button.dataset.extend)extra.extend=true;
+    else if(action==="research"&&$("seed-corpus")?.checked)extra.seed_corpus=true;
     if(action==="replan")extra.message=$(button.dataset.feedback||"outline-feedback")?.value||"";
     if(action==="script")extra.plan_hash=project.outline.hash;
     if(action==="episode"||action==="episodes"){

@@ -2,7 +2,7 @@
 title: Architecture
 doc_type: architecture
 status: current
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-25
 covers:
   - src/podcast_automate/claude_code.py
   - src/podcast_automate/codex.py
@@ -593,7 +593,7 @@ actually measured times; editorial chapter positions are only planned before ren
 projects/<project>/
   project.yaml            brief and runtime settings (no credentials)
   style_notes.md          editorial notes
-  studio/                 Studio state of the project: job, chat, outline, queue, logs, fallback choices
+  studio/                 Studio state of the project: job, chat, outline, queue, a series' open runs, logs, fallback choices
   inputs/                 attachments and provided works
   sources/raw/, sources/processed/
   research/, models/      dossier, source index, series plan, knowledge model
@@ -609,6 +609,7 @@ src/podcast_automate/
   prompts/                all model instructions as text files (see prompts/README.md)
   research.py, question_*.py            research: flow, sub-questions, synthesis
   scripting.py, script_pipeline.py      script run: preparation and stages
+  series_chain.py                       a series' remaining episodes written with overlap
   narration.py                          story material and the scope of a repair
   story_agent.py                        the story agent: its folder, session, commands and critiques
   studio.py, studio_worker.py           local server and job processes
@@ -656,7 +657,8 @@ into every new project, and the repository's `.gitignore` excludes `projects/`, 
 
 ## Run folder and manifest
 
-Every run has a folder `runs/<run_id>/`; `runs/latest.json` names the project's last run.
+Every run has a folder `runs/<run_id>/`; `runs/latest.json` names the project's last run, in a series being written the
+first one not published ([Overlapping episodes](SCRIPTS.md#overlapping-episodes)).
 
 **What a run records.** The manifest records run ID, creation time, pipeline and schema version, topic brief,
 research limits, source and artefact hashes, prompt versions, models and settings used, and the output paths per

@@ -2,7 +2,7 @@
 title: Studio
 doc_type: frontend
 status: current
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-25
 covers:
   - src/podcast_automate/studio.py
   - src/podcast_automate/studio_worker.py
@@ -256,7 +256,7 @@ a listening test remain the practical acceptance (see V-18).
 
 ### Writing the episodes
 
-A series is written in order, one episode per job, each reading the episodes before it (why: D-184; the rule:
+A series is written in order, one run per episode, each reading the episodes before it (why: D-184; the rule:
 [Writing a series in order](SCRIPTS.md#writing-a-series-in-order)). Until 2026-11-01 the approval wrote every episode
 in one job, and **„Schreiber“** (writer) in the job summary chose between the story agent and the writing prompt
 (`studio/writer.json`); both ended with D-184.
@@ -265,11 +265,18 @@ in one job, and **„Schreiber“** (writer) in the job summary chose between th
   **next**, and the panel **„Folgen schreiben“** (write the episodes) says how many are written and
   which comes next, with **Write the next episode** (write the next episode, action `episode`) and, while more than
   one is left, **All {n} remaining, one after another** („Alle {n} restlichen nacheinander“) (all n remaining one after the other, action `episodes`). The
-  batch writes one episode after the other, never in parallel, and stops where one stops; "Stop" („Anhalten“) ends the running
+  batch publishes one episode after the other and stops where one stops; while one is reviewed, the next is already
+  written and the one after it collects its material ([Overlapping episodes](SCRIPTS.md#overlapping-episodes); why:
+  D-293). The job shows the run of the episode it finishes next; the job bar names the others after **alongside**
+  („nebenher: Folge 6 wird geschrieben“), and in the panel they carry what they do instead of "next"
+  (`job.series_ahead`, read from `studio/series_runs.json`). "Stop" („Anhalten“) ends every running
   episode, and finished ones stay. While the batch runs, **Stop after this episode** („Nach dieser Folge anhalten“)
   beside "Stop" lets the episode it writes now finish, published and read for its tags, and then ends the job as done
   instead of starting the next one; the bar then says **Stops after this episode** („Hält nach dieser Folge an“) with
-  **Keep writing** („Doch weiterschreiben“) to take it back, and once it ended, which episode comes next. The wish
+  **Keep writing** („Doch weiterschreiben“) to take it back, and once it ended, which episode comes next. The runs
+  ahead begin no further stage from the moment of the wish and stay saved; once the episode is published, the bar says
+  **Stops once the running step is done** („Hält an, sobald der laufende Schritt fertig ist“,
+  `job.series_stopping`) until the last of them has finished its stage. The wish
   names the series' outline, not the job (`studio/stop_after_episode.json`; why: D-237): a chat, a connection check,
   a voice sample or a run of another lane keeps it, the series' resume carries it, also the scheduler's after a quota
   wait, and a new job of the script lane ends it. Until 14 November 2026 it named the job, so the check behind the
@@ -782,6 +789,11 @@ yours: [Pre-approvals](BUSINESS_LOGIC.md#pre-approvals) and [Budgets](BUSINESS_L
 - **Starting library.** "Start the research anew" („Recherche neu beginnen“) preselects offering the previous research's
   sources as a starting library, and so does the first research start of a [new version](#new-versions) for the old
   version's sources; see [Starting and resuming](RESEARCH.md#starting-and-resuming).
+- **Adding questions.** When focus questions were added to the brief since the finished research, the research page
+  names them and offers **Add the new questions** („Neue Fragen nachtragen“): a run that researches only them and
+  keeps the answered sub-questions and every source; its plan card says so. The setup chat appends new questions and
+  leaves the existing ones as they are, which this needs; see
+  [Adding questions to a finished research](RESEARCH.md#adding-questions-to-a-finished-research).
 
 ### Table-of-contents corrections
 
@@ -933,7 +945,7 @@ sequential or parallel separately. Parallel text means at most five independent 
 (`execution.MAX_PARALLEL_TEXT`) and, in a script run that writes several episodes, at most five episodes at a time in
 the story agent's and the review stage (also across the subscriptions); the series review's correction revises all
 affected episodes of a round at once. The teaching stage prepares one episode after the other, and the Studio writes a
-series one episode per job in order whatever the mode ([Writing the episodes](#writing-the-episodes)).
+series in order, with the same overlap whatever the mode ([Writing the episodes](#writing-the-episodes)).
 
 How sub-questions wait for their prerequisites: [Independent sub-questions in
 parallel](RESEARCH.md#independent-sub-questions-in-parallel). The mode is stored when a job starts, and resuming keeps

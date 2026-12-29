@@ -2,7 +2,7 @@
 title: Teaching
 doc_type: business-logic
 status: current
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-29
 covers:
   - src/podcast_automate/teaching.py
   - src/podcast_automate/teaching_research.py
@@ -161,7 +161,7 @@ block (`prompts/listenability.txt`, `editorial.LISTENABILITY`) goes to the scrip
   and `low_partner_share` (under `PARTNER_SHARE_FLOOR` = 25 %).
 
 The story agent does not get this block: its task carries its own way of telling (one turn the material holds, a
-perspective, host_b's early bet, scenes told as moments; `data/story_agent_task.md`), and the critiques judge
+perspective, a turn prepared early, scenes told as moments; `data/story_agent_task.md`), and the critiques judge
 tension, interest and storytelling ([Story agent](SCRIPTS.md#story-agent)).
 
 ## Teaching stage

@@ -1,0 +1,4 @@
+This plan adds to a finished research. answered_questions lists its sub-questions by id; they are
+answered, stay as they are and are not part of this plan. Plan only what the requirements and
+questions here ask, and never a task an answered question already covers. Give every task an id that
+no answered question has, and name only tasks of this plan in depends_on.

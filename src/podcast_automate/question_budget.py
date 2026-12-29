@@ -51,10 +51,11 @@ CONTENT_TASKS_PER_FOCUS = 2
 MIN_CONTENT_TASKS = 4
 
 
-def content_tasks(config):
+def content_tasks(config, focus_questions=None):
     """The sub-questions the brief's scope carries: CONTENT_TASKS_PER_FOCUS per focus question, at least
-    MIN_CONTENT_TASKS (D-183)."""
-    return max(MIN_CONTENT_TASKS, CONTENT_TASKS_PER_FOCUS * len(config.focus_questions))
+    MIN_CONTENT_TASKS (D-183). ``focus_questions`` counts only the ones a run plans, when it extends another."""
+    count = len(config.focus_questions) if focus_questions is None else focus_questions
+    return max(MIN_CONTENT_TASKS, CONTENT_TASKS_PER_FOCUS * count)
 
 
 def affordable_tasks(used, limit, calls_per_task=DEFAULT_CALLS_PER_TASK):
@@ -143,15 +144,18 @@ def search_counts(work):
     """(sources, search rounds) the run has used so far: the source candidates it attempted, which the source limit
     counts (question_sources.restore_attempts keeps them in ``source_attempts.json``), and its reserved search rounds
     (``budget.json``, which another worker's reservation may be rewriting, hence storage.read_text)."""
-    saved = read_optional_json(work / "question_research" / "source_attempts.json", {}) or {}
-    attempts = saved.get("value") if isinstance(saved, dict) else None
+    def addresses(name):
+        saved = read_optional_json(work / "question_research" / name, {}) or {}
+        value = saved.get("value") if isinstance(saved, dict) else None
+        return len(value) if isinstance(value, list) else 0
     path = work / "budget.json"
     try:
         budget = json.loads(read_text(path)) if path.exists() else {}
     except (OSError, ValueError):
         budget = {}
     rounds = budget.get("search_rounds", 0) if isinstance(budget, dict) else 0
-    return (len(attempts) if isinstance(attempts, list) else 0,
+    # What a run took over from the one it extends it did not fetch itself (question_sources.inherited_attempts).
+    return (max(0, addresses("source_attempts.json") - addresses("inherited_attempts.json")),
             rounds if isinstance(rounds, int) and not isinstance(rounds, bool) and rounds >= 0 else 0)
 
 
@@ -165,6 +169,11 @@ def search_rates(root):
     return DEFAULT_SOURCES_PER_TASK, DEFAULT_SEARCH_ROUNDS_PER_TASK, "default"
 
 
+def earlier_count(state):
+    """How many of the plan's sub-questions a run took over answered from the run it extends (research_extension)."""
+    return len((state.get("extends") or {}).get("task_ids", []))
+
+
 def write_calibration(root, work, run_id, state=None):
     """Record what this run measured, for the projections of the project's next research run. Sources and search
     rounds count per sub-question what the run used after its plan gate (``plan_projection.json`` keeps what discovery
@@ -174,7 +183,8 @@ def write_calibration(root, work, run_id, state=None):
         return None
     calls = measured_calls_per_task(state)
     timings = [r["seconds"] for r in state.get("call_timings", []) if isinstance(r.get("seconds"), (int, float))]
-    tasks = len(state.get("tasks", {}))
+    # An extension's rates count over the sub-questions it researched, not the ones it took over.
+    tasks = len(state.get("tasks", {})) - earlier_count(state)
     sources, rounds = search_counts(work)
     planned = read_optional_json(work / "question_research" / "plan_projection.json", {}) or {}
 
@@ -323,7 +333,9 @@ def plan_projection(work, root, state, limits):
     budget = budget_projection(work, state, limits, root=root)
     seconds, seconds_source = seconds_per_call(work, root, state)
     projected = budget["expected_remaining_calls"]
-    tasks = len(state["plan"]["tasks"])
+    # An extension's plan is its own sub-questions; the ones it took over are answered (``earlier_tasks``).
+    earlier = earlier_count(state)
+    tasks = len(state["plan"]["tasks"]) - earlier
     sources_used, rounds_used = search_counts(work)
     per_source, per_round, rates_source = search_rates(root)
     sources = sources_used + math.ceil(budget["open_tasks"] * per_source)
@@ -338,7 +350,7 @@ def plan_projection(work, root, state, limits):
         "model_calls": raised(limits.model_calls, budget["used"], projected, fits[0]),
         "search_rounds": raised(limits.search_rounds, rounds_used, rounds - rounds_used, fits[1]),
         "sources": raised(limits.sources, sources_used, sources - sources_used, fits[2])}
-    return {"tasks": tasks, "tasks_pending": budget["open_tasks"],
+    return {"tasks": tasks, "tasks_pending": budget["open_tasks"], **({"earlier_tasks": earlier} if earlier else {}),
             "large_run": tasks >= LARGE_RUN_TASKS, "review_parts_per_round": review_parts_per_round(tasks),
             "expected_calls_per_task": budget["expected_calls_per_task"],
             "expected_calls_source": budget["expected_calls_source"],
@@ -379,6 +391,9 @@ def plan_review_message(projection, run_id=None):
     text = plan_summary(projection) + (
         f" ({projection['expected_calls_per_task']} Aufrufe je Teilfrage, {SOURCE_LABELS[projection['expected_calls_source']]}; "
         f"genehmigtes Limit {projection['approved_limit']} Aufrufe, {projection['used']} verbraucht).")
+    if projection.get("earlier_tasks"):
+        text += (f" Nachtrag: Die {projection['earlier_tasks']} Teilfragen der früheren Recherche sind beantwortet und "
+                 "bleiben; geplant sind nur die neuen.")
     if not projection["within_limit"]:
         text += " Das genehmigte Aufruflimit reicht dafür voraussichtlich nicht; bei der Freigabe eine Obergrenze setzen oder das Limit erhöhen."
     if "projected_sources" in projection:

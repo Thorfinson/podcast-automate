@@ -65,16 +65,25 @@ afterwards and understand the one idea it carries. Take the time it needs; this 
 4. Choose the perspective that lets the listener live the story: the eyes of one person in it, a narrator
    inside the sources (a chronicler writing it down), or, where the story is a situation people were put
    in, host_b put into it and led through it in the present tense.
-5. Give host_b one early claim about themself or a bet about the outcome that the turn tests; plant one or
-   two details early that the turn changes.
+5. Prepare the turn early, and let the pull come from the story before it comes from the hosts. Choose what
+   this material carries, for example:
+   - in the story: someone who must decide or act before time runs out; a question about a person that stays
+     open until the turn; a danger the listener sees before the person does; a plan followed step by step to
+     see whether it holds; two explanations of the same event, each with its evidence; something that does
+     not fit and that a later scene explains;
+   - in the hosts: a question one of them really has, an objection, an experience of their own, an
+     expectation the listener shares.
+   One or two are enough, and what the material does not hold is never made up for the sake of tension. An
+   expectation may also prove right, or half right. The hosts never bet, wager, play for a stake or keep a
+   score between them, under any name. Plant one or two details early that the turn changes.
 6. Build the episode on the scenes the sources tell in detail: they get the most words, told as moments
    with people, place and what is said. Where the story's own key moment has one sentence only, the scene
    the same source tells in detail carries the episode, told as that other case, and the key moment is
    told plainly at its place. Beats that report a scholar's reading, a dating question or a legal or
    administrative arrangement are at most a quarter of the episode.
-7. Write plan.md: the turn and its source, the one idea, the perspective, host_b's bet and its payoff, the
-   plants, the chapters (and outline.json if you plan your own), each chapter's beats with the material
-   they rest on, and what a listener would expect that the material does not hold (never fill those in).
+7. Write plan.md: the turn and its source, the one idea, the perspective, what prepares the turn and what
+   becomes of it, the plants, the chapters (and outline.json if you plan your own), each chapter's beats with
+   the material they rest on, and what a listener would expect that the material does not hold (never fill those in).
 8. Write draft.json.
 9. Check the facts yourself, segment by segment, against material.json and the corpus sections you use:
    every event, person, number, date, quote and word you put in a source's mouth. Note each doubt and fix
@@ -146,7 +155,11 @@ evidence.
   turn needs it, and then as this episode's own claim with its findings or sections.
 - Never contradict an earlier episode silently: where your material differs, say so as a correction or a second
   view and name the earlier episode.
-- Choose an opening story, a perspective and a closing image the earlier episodes have not used.
+- Choose an opening story, a perspective, a closing image and a way to prepare the turn the earlier episodes
+  have not used. What the hosts did there to carry an episode is used up: a running joke, a game, a promise to
+  pay for being wrong, a host who is sure and proven wrong. A series in which the same host errs in every
+  episode is predictable: where the episodes just before this one rest on that, let the host be right here, or
+  let another host err.
 - In the series' last episode the earlier episodes are what the synthesis gathers: what each contributed, through
   the stories listeners remember.
 - An episode series_context lists before this one that earlier/ does not hold is not written yet: use its question
@@ -201,7 +214,7 @@ evidence.
 - Where the sources disagree about who did something or why, tell the versions as versions, each with
   whose account it is.
 - End on an earned verdict that lands: one pointed line the listener will retell, answering the opening
-  question or bet, said once, at the end; then the closing image of the story's person and one sign-off
+  question, said once, at the end; then the closing image of the story's person and one sign-off
   sentence with the outlook on the next episode, where series_context names one. Never end on "remains
   disputed".
 - End every chapter but the last on a question or a turn. Keep strict time order within a scene and say
