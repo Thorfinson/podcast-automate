@@ -441,7 +441,7 @@
  "error.code.elevenlabs_unavailable": "ElevenLabs ist vorübergehend nicht erreichbar. Später fortsetzen; fertige Abschnitte bleiben gespeichert.",
  "error.code.episode_busy": "Diese Folge wird gerade vertont.",
  "error.code.episodes_locked": "Eine frühere Folge ließ sich nicht ins Archiv verschieben, vermutlich ist eine Datei darin geöffnet. Das abschließen, dann fortsetzen.",
- "error.code.extension_brief_changed": "Nachtragen geht nur, wenn seit der Recherche ausschließlich Fokusfragen am Ende des Auftrags dazugekommen sind. Nach anderen Änderungen die Recherche neu beginnen.",
+ "error.code.extension_brief_changed": "Nachtragen geht nur, wenn seit der Recherche ausschließlich Fokusfragen am Ende des Auftrags dazugekommen und die eigenen Quelldateien unverändert sind. Nach anderen Änderungen die Recherche neu beginnen.",
  "error.code.extension_run_unsuitable": "Zu dieser Recherche lässt sich nichts nachtragen: Sie ist nicht abgeschlossen oder stammt aus einer älteren Fassung des Studios. Die Recherche neu beginnen.",
  "error.code.ffmpeg_missing": "FFmpeg wurde nicht gefunden. Installieren, damit das Studio Audio montieren kann.",
  "error.code.ffprobe_missing": "ffprobe, ein Teil von FFmpeg, wurde nicht gefunden. FFmpeg vollständig installieren.",

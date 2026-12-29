@@ -20,6 +20,7 @@ from podcast_automate.research_models import (MAX_SEARCH_QUESTIONS, ResearchDisc
 from podcast_automate.research_quality import FollowUpAssessment, ResearchAssessment
 from podcast_automate.research_tasks import AnswerReview, QuestionPlan, ResearchDecision
 from podcast_automate.run_budget import approve_research_plan
+from podcast_automate.scripting import load_research
 from podcast_automate.sources import load_library
 from podcast_automate.storage import digest, file_hash, load_project, read_yaml, write_json, write_yaml
 from podcast_automate.studio import Studio
@@ -248,6 +249,27 @@ class ExtensionRunTests(ExtensionCase):
         self.assertEqual(refused(extend=first.run_id), "extension_run_unsuitable")
         self.assertIsNone(offer(self.root, self.config))
         self.assertEqual(len(list((self.root / "runs").glob("run_*"))), 1, "a refused extension starts no run")
+
+    def test_a_local_source_changed_in_place_is_refused_before_the_added_questions_are_researched(self):
+        """Codex' review of PR #40: the brief names a local source by its path, so a file edited since passed as the
+        same brief. The run kept the text read before, and every script after it stopped with inputs_changed."""
+        notes = self.root / "notes.txt"
+        notes.write_text(fixtures.TEXT, encoding="utf-8")
+        self.edit(local_sources=["notes.txt"])
+        first = self.finished()
+        self.edit(focus_questions=["What is energy?", ADDED])
+        for text in (fixtures.TEXT + " An additional fact.", None):
+            notes.unlink() if text is None else notes.write_text(text, encoding="utf-8")
+            with self.assertRaises(AppError) as refused:
+                self.research(extend=first.run_id)
+            self.assertEqual((refused.exception.code, refused.exception.status), ("extension_brief_changed", "blocked"))
+            self.assertIn("notes.txt", str(refused.exception))
+        self.assertEqual((self.payloads, len(list((self.root / "runs").glob("run_*")))), ([], 1))
+        # The file as it was read is the same source, and a script run accepts what the extension published.
+        notes.write_text(fixtures.TEXT, encoding="utf-8")
+        second = self.research(extend=first.run_id)
+        self.assertEqual(second.status, "completed", second.model_dump())
+        self.assertEqual(load_research(self.root, self.config)[0], second.run_id)
 
     def test_the_finished_run_must_not_change_while_it_is_extended(self):
         first = self.finished()
