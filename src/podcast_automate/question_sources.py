@@ -30,9 +30,21 @@ def source_identity(value):
         return value
 
 
+def inherited_attempts(folder):
+    """The addresses a run that extends a finished one took over from it (research_extension): tried already, so never
+    fetched again, and not counted against this run's own source limit. Empty for every other run."""
+    path = folder / "inherited_attempts.json"
+    return set(read_value(path)) if path.exists() else set()
+
+
+def inherit_attempts(folder, addresses):
+    save_value(folder / "inherited_attempts.json", sorted(addresses))
+
+
 def restore_attempts(folder, index):
     path = folder / "source_attempts.json"
     attempts = set(read_value(path)) if path.exists() else set()
+    attempts.update(inherited_attempts(folder))
     attempts.update(source_identity(s.url or s.raw_path) for s in index.sources)
     attempts.update(source_identity(f["source"]) for f in index.failures
                     if f["reason"] != "Quellenlimit erreicht; nicht abgerufen.")

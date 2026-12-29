@@ -1401,6 +1401,11 @@ def fetched(candidate, address, book):
     raise failure
 
 
+def document_id(address):
+    """A document's id: of its canonical address, or of a local file's path."""
+    return "src_" + hashlib.sha256(address.encode()).hexdigest()[:16]
+
+
 def import_source(candidate: SourceCandidate, root: Path, run_id: str, *, local: Path | None = None,
                   downloaded: tuple[bytes, str, str] | None = None, library: dict | None = None,
                   citation: str = "") -> tuple[SourceDocument, Path]:
@@ -1415,7 +1420,7 @@ def import_source(candidate: SourceCandidate, root: Path, run_id: str, *, local:
             except AppError:
                 pass  # Today's parser refuses the file an older one read: fetched like any other address.
     address = str(local.resolve()) if local else canonical_url(candidate.url)
-    source_id = "src_" + hashlib.sha256(address.encode()).hexdigest()[:16]
+    identifier = document_id(address)
     book = bool(citation) or (not local and book_candidate(candidate))
     # ``service`` names where a copy came from: empty for the address itself.
     extracted, service = None, ""
@@ -1439,7 +1444,7 @@ def import_source(candidate: SourceCandidate, root: Path, run_id: str, *, local:
     kind, suffix, metadata, sections = extracted
     copy_note = ("" if not service else f"Archived copy of this address from the {service}: {final_url}. "
                  if service.startswith("Internet Archive") else f"Open-access copy of the same work found via {service}: {final_url}. ")
-    raw_path = root / "sources/raw" / run_id / f"{source_id}{suffix}"
+    raw_path = root / "sources/raw" / run_id / f"{identifier}{suffix}"
     raw_path.parent.mkdir(parents=True, exist_ok=True)
     pending = raw_path.with_suffix(suffix + ".pending")
     pending.write_bytes(raw)
@@ -1449,7 +1454,7 @@ def import_source(candidate: SourceCandidate, root: Path, run_id: str, *, local:
               "date_basis": "citation" if candidate.published_date else "unknown"} if citation
              else description(kind, metadata, candidate, found=not local))
     document = SourceDocument(
-        id=source_id, extraction_version=EXTRACTION_VERSION, type=kind, **named,
+        id=identifier, extraction_version=EXTRACTION_VERSION, type=kind, **named,
         source_type=candidate.source_type, citation=citation,
         imported_at=now(), url=candidate.url if not local else "", final_url=final_url,
         language=metadata.get("language", "unknown"),
@@ -1463,6 +1468,6 @@ def import_source(candidate: SourceCandidate, root: Path, run_id: str, *, local:
         text_hash=text_hash(sections), sections=sections,
         extraction_coverage=metadata.get("extraction_coverage"),
     )
-    processed = root / "sources/processed" / run_id / f"{source_id}.json"
+    processed = root / "sources/processed" / run_id / f"{identifier}.json"
     write_json(processed, document.model_dump(mode="json"))
     return document, processed

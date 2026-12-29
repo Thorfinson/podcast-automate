@@ -37,13 +37,13 @@ from .script_budget import ensure_script_budget
 from .script_checkpoints import NOTED_CATEGORIES, finished, series_adoption
 from .script_checks import (RELAXED_REVIEW_VERSIONS, SCRIPT_REVIEW_VERSION, checked_series_plan, episode_limits,
                             episode_sources, planning_dossier, quotation_errors, research_limits,
-                            script_review_signature, validate_script)
+                            revision_floor, script_review_signature, validate_script)
 from .script_evidence import (SCRIPT_EVIDENCE_INSTRUCTIONS, is_claim_drift, settle_receipts, source_corrections,
                               validate_claim_checks)
 from .script_models import KnowledgeModel, ScriptReview, SeriesPlan, episode_findings
 from .series_review import assess_series, load_series_review, require_passing_series, reviewed_scripts
 from .storage import atomic_text, digest, file_hash, file_lock, read_optional_json, read_text, write_json
-from .story_agent import orientation, require_writer, story_entry, used_documents
+from .story_agent import earlier_changes, orientation, require_writer, story_entry, used_documents
 from .story_agent import write_episode as story_episode
 from .teaching import EDITORIAL_REVIEW_VERSION, prerequisite_context
 from .teaching_research import apply_foundations, named_question, research_foundations
@@ -59,6 +59,9 @@ STORY_REVIEW_SUFFIX = "+corpus"
 # A review of an episode whose findings hold clauses their passages do not cover also gets those and their rule
 # (prompts/script_review_uncovered.txt). Only the call's tag names it: a verdict saved before stands.
 UNCOVERED_SUFFIX = "+uncovered"
+# A review of an episode told after the draft of an earlier one, some of whose turns were changed before it was published
+# (prompts/script_review_earlier.txt, D-293).
+EARLIER_SUFFIX = "+earlier"
 # Attempts one episode's correction of a series review gets before its evidence check rejects it (repair_series).
 SERIES_REPAIR_ATTEMPTS = 2
 # A new issue on a segment no repair touched blocks a follow-up review only as one of these.
@@ -188,7 +191,7 @@ class ScriptRun:
     def __init__(self, *, root, work, config, manifest, adapter, input_hash, research_id, dossier, discovery,
                  sources, context, episode, revision, execution, plan_only, previous_outline, outline_feedback,
                  series_review_version, text_generation, resume, style_notes="", probe_key=None,
-                 speaking_rate=SPOKEN_WORDS_PER_MINUTE, episode_minutes=None):
+                 speaking_rate=SPOKEN_WORDS_PER_MINUTE, episode_minutes=None, drafts=None):
         self.root, self.work, self.config, self.manifest, self.adapter = root, work, config, manifest, adapter
         self.input_hash, self.research_id, self.discovery = input_hash, research_id, discovery
         self.base_dossier, self.base_context, self.base_sources = dossier, context, sources
@@ -202,6 +205,8 @@ class ScriptRun:
         self.rate = speaking_rate
         # A new episode's own length instead of its outline's, bound in the inputs (story_agent.revision_entry, D-192).
         self.episode_minutes = episode_minutes
+        # In a series written with overlap: the drafts of the episodes before this one (story_agent.earlier_scripts, D-293).
+        self.drafts = drafts
         # The OpenRouter key for the Jev gap probe; only in memory, and only a run that asked for the probe uses it.
         self.probe_key = probe_key
         self._research_limits = None
@@ -767,7 +772,8 @@ class ScriptRun:
         saved draft is stranded; and a repair of ``before`` is not refused for a source that draft already quoted too
         long, in segments the repair may not touch."""
         errors = validate_script(draft, entry, roles=host_roles_of(getattr(self, "config", None)),
-                                 rate=getattr(self, "rate", SPOKEN_WORDS_PER_MINUTE))
+                                 rate=getattr(self, "rate", SPOKEN_WORDS_PER_MINUTE),
+                                 floor_words=revision_floor(getattr(self, "revision", None), entry.episode_id))
         if self.dossier.assembled:
             quotable = self.review_sources(entry) if corpus else episode_sources(
                 entry, self.dossier, self.context, self.sources)
@@ -811,6 +817,8 @@ class ScriptRun:
             raise AppError("Gemeldete Lücken haben ungelesene Abschnitte im Korpus: " +
                            "; ".join(row["text"] for row in blocking),
                            code="research_gap_unread", status="blocked")
+        # What of the drafts this episode was told after was changed before the listeners heard it (D-293).
+        earlier = earlier_changes(self.root, work, entry.episode_id)
         # A story agent's draft is reviewed as written: its run has no polishing (D-181).
         draft_file = work / "drafts" / f"{entry.episode_id}.json"
         original_draft = json.loads(draft_file.read_text(encoding="utf-8"))
@@ -834,6 +842,9 @@ class ScriptRun:
                 if not saved_verdict_stands(saved.get("script_review_version"), result):
                     result = None
                 if dossier.evidence_version and saved.get("evidence_review_version") != EVIDENCE_VERSION:
+                    result = None
+                if saved.get("earlier_changes") != (digest(earlier) if earlier else None):
+                    # An earlier episode was revised since: the verdict did not know what it says now.
                     result = None
                 if result is None:
                     # A pass judged by the rule just set aside is no pass of today's: kept, it was restored after
@@ -859,6 +870,7 @@ class ScriptRun:
                                    "editorial_review_version": EDITORIAL_REVIEW_VERSION,
                                    "script_review_version": SCRIPT_REVIEW_VERSION + STORY_REVIEW_SUFFIX,
                                    "evidence_review_version": EVIDENCE_VERSION,
+                                   **({"earlier_changes": digest(earlier)} if earlier else {}),
                                    "previous": previous, "passed": passed})
 
         def check():
@@ -867,7 +879,7 @@ class ScriptRun:
             if previous:
                 follow_up = (ScriptReview.model_validate(previous["review"]),
                              changed_segments(EpisodeScript.model_validate(previous["draft"]), draft))
-            reviewed = self.review_script(plan, entry, draft, original_draft, probes, follow_up=follow_up)
+            reviewed = self.review_script(plan, entry, draft, original_draft, probes, follow_up=follow_up, earlier=earlier)
             if not review_blocks(reviewed):
                 passed = {"draft": draft.model_dump(), "review": reviewed.model_dump()}
             return reviewed
@@ -954,9 +966,10 @@ class ScriptRun:
         return corrected_call(lambda *args, **kwargs: unnamed_refs_kept(draft, self.invoke(*args, **kwargs), allowed),
                               prompt, EpisodeScript, STORY_REPAIR_VERSION, check)
 
-    def review_script(self, plan, entry, draft, original_draft, probes, follow_up=None):
+    def review_script(self, plan, entry, draft, original_draft, probes, follow_up=None, earlier=()):
         """One evidence-bound script review call, with its deterministic claim checks. ``follow_up`` is the review
-        before a repair and the segments the repair changed; the review then blocks only within follow_up_scope."""
+        before a repair and the segments the repair changed; the review then blocks only within follow_up_scope.
+        ``earlier`` lists what changed in the drafts the episode was told after (story_agent.earlier_changes)."""
         config, dossier, work = self.config, self.dossier, self.work
         required = bool(dossier.evidence_version)
         ids = {s.segment_id for s in draft.segments}
@@ -999,6 +1012,9 @@ class ScriptRun:
         if uncovered:
             payload["not_covered_by_source"] = uncovered
             task, version = task + " " + instructions("script_review_uncovered"), version + UNCOVERED_SUFFIX
+        if earlier:
+            payload["earlier_changes"] = list(earlier)
+            task, version = task + " " + instructions("script_review_earlier"), version + EARLIER_SUFFIX
         if follow_up:
             # A drift issue is judged again by this review's claim check of its segment, not handed over to be reported
             # again: copied back as a previous issue, a correct segment stayed blocked round after round (2026-10-03).

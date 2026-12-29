@@ -16,6 +16,7 @@ folder only (session_command). Code checks the draft again when the session ends
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import math
 import os
@@ -33,9 +34,9 @@ from pydantic import Field, ValidationError
 from .errors import AppError
 from .models import Contract, EpisodeScript, NonEmpty, Segment
 from .script_artifacts import SPOKEN_WORDS_PER_MINUTE, script_metrics
-from .script_checks import quotation_errors, validate_script, word_budget, word_ceiling
+from .script_checks import quotation_errors, revision_floor, validate_script, word_budget, word_ceiling
 from .script_models import EpisodePlan, ScenePlan
-from .storage import digest, file_hash, read_optional_json, write_json
+from .storage import digest, file_hash, read_optional_json, read_yaml, write_json
 
 # Opus 5.6 since 2026-12-24 (the user's choice, D-291); Opus 5.5 wrote every episode before.
 AGENT_MODEL = "claude-opus-5-6"
@@ -63,10 +64,12 @@ TARGET_SHARE = 0.95
 # v7: the material names the clauses of a finding its passages do not cover (material's not_covered_by_source), and the
 # critiques stop after two rounds in a row that did not improve (critique_standing); the file tools reach the session's
 # own folder only (allowed_tools), and Grep works in it (SEARCHABLE).
-SESSION_VERSION = "story_agent.v7-scoped"
+# v8: the task no longer asks for a bet of host_b's, which 94 of 104 episodes had come to mention, and counts the
+# devices of the earlier episodes as used up (2026-12-29).
+SESSION_VERSION = "story_agent.v8-devices"
 # The versions before: a draft their session left and the run accepted stands on resume, and a session of theirs that
 # was cut goes on from its files, as long as its material still says the same (same_task).
-LEGACY_SESSION_VERSIONS = ("story_agent.v6-commands", "story_agent.v5-audience")
+LEGACY_SESSION_VERSIONS = ("story_agent.v7-scoped", "story_agent.v6-commands", "story_agent.v5-audience")
 ORIENTATION_VERSION = "orientation_sheet.v1"
 ORIENTATION_CHECK_VERSION = "orientation_check.v1"
 # v2: the editor hears the script as the brief's audience, with the hosts by name and part (critique_input).
@@ -189,6 +192,12 @@ SEARCH_HITS = 8
 WORD = re.compile(r"\w+")
 # How far back from its end a turn is compared with the next turn's opening (echo_errors).
 ECHO_WORDS = 12
+# The drafts of earlier episodes a session read before they were published (D-293), kept with its commands, outside what
+# it may change.
+EARLIER_DRAFTS = "earlier_drafts.json"
+# A draft of which more than this share of the turns was changed is another text: the episode told after it is written
+# anew. Four measured reviews changed 10 to 33 of about 200 turns.
+REPLACED_SHARE = 0.5
 SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 
@@ -373,7 +382,8 @@ def draft_errors(folder: Path, draft: EpisodeScript, corpus=None, context: dict 
     context = context if context is not None else load_context(folder)
     entry, errors = planned_entry(EpisodePlan.model_validate(context["entry"]), folder)
     rate = context.get("rate", SPOKEN_WORDS_PER_MINUTE)
-    errors += validate_script(draft, entry, roles=tuple(context["roles"]), rate=rate)
+    errors += validate_script(draft, entry, roles=tuple(context["roles"]), rate=rate,
+                              floor_words=context.get("floor_words"))
     errors += echo_errors(draft)
     documents, unknown = used_documents(folder, Path(context["root"]), corpus)
     errors += unknown
@@ -664,25 +674,110 @@ def published_from(root: Path, episode: str) -> str | None:
         return None
 
 
-def earlier_episodes(root: Path, plan, entry, config, plan_file: Path | None = None) -> list[tuple[dict, str]]:
-    """The published episodes before ``entry`` in the series' order, each as its row of material.json and the text of
-    its file in earlier/: what the listeners have heard, which a new episode builds on (D-184). Until 2026-11-01 an
-    episode knew the others only by their titles and questions, even in a series run. With ``plan_file`` (the run's
-    series_plan.json), only an episode published from that outline counts: an earlier plan's episode of the same id
-    is another series."""
-    from .models import host_labels
-    from .storage import read_yaml
+def published_script(root: Path, episode: str, outline: str | None) -> EpisodeScript | None:
+    """The published text of ``episode``, or None; with ``outline``, the hash of a series plan, only one published from
+    that outline: an earlier plan's episode of the same id is another series."""
+    path = root / "episodes" / episode / "script.yaml"
+    if not path.is_file() or (outline is not None and published_from(root, episode) != outline):
+        return None
+    return EpisodeScript.model_validate(read_yaml(path))
+
+
+def earlier_scripts(root: Path, plan, entry, plan_file: Path | None = None, drafts=None) -> list[tuple]:
+    """The episodes before ``entry`` in the series' order that are written, each as (number, episode id, script, whether
+    it is still a draft): the published ones (published_script), and in a series written with overlap the accepted draft
+    of one whose review is not over (``drafts`` gives their files, series_chain.Member.drafts, D-293)."""
     outline = file_hash(plan_file) if plan_file is not None and plan_file.is_file() else None
-    rows = []
+    open_drafts, rows = drafts() if drafts else {}, []
     for number, earlier in enumerate(plan.episodes, start=1):
         if earlier.episode_id == entry.episode_id:
             break
-        path = root / "episodes" / earlier.episode_id / "script.yaml"
-        if path.is_file() and (outline is None or published_from(root, earlier.episode_id) == outline):
-            script = EpisodeScript.model_validate(read_yaml(path))
-            rows.append(({"episode_id": earlier.episode_id, "number": number, "title": script.title,
-                          "file": f"earlier/{earlier.episode_id}.md"}, episode_text(script, number, host_labels(config))))
+        script, path = published_script(root, earlier.episode_id, outline), open_drafts.get(earlier.episode_id)
+        if script is not None:
+            rows.append((number, earlier.episode_id, script, False))
+        elif path is not None and path.is_file():
+            rows.append((number, earlier.episode_id,
+                         EpisodeScript.model_validate_json(path.read_text(encoding="utf-8")), True))
     return rows
+
+
+def earlier_episodes(root: Path, plan, entry, config, plan_file: Path | None = None, drafts=None) -> list[tuple[dict, str]]:
+    """The episodes before ``entry`` (earlier_scripts), each as its row of material.json and the text of its file in
+    earlier/: what the listeners have heard, which a new episode builds on (D-184). Until 2026-11-01 an episode knew the
+    others only by their titles and questions, even in a series run."""
+    from .models import host_labels
+    return [({"episode_id": episode, "number": number, "title": script.title, "file": f"earlier/{episode}.md"},
+             episode_text(script, number, host_labels(config)))
+            for number, episode, script, _ in earlier_scripts(root, plan, entry, plan_file, drafts)]
+
+
+def spoken_turns(script: EpisodeScript) -> list[list[str]]:
+    return [[segment.speaker_id, segment.text] for segment in script.segments]
+
+
+def changed_turns(before: list, after: list) -> tuple[list[dict], float]:
+    """The turns of ``before`` that ``after`` words otherwise, leaves out or adds to, in order, and the share of
+    ``before`` that did not stay."""
+    before, after = [tuple(turn) for turn in before], [tuple(turn) for turn in after]
+    steps = difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
+    changed = [{"before": [f"{speaker}: {text}" for speaker, text in before[a:b]],
+                "after": [f"{speaker}: {text}" for speaker, text in after[c:d]]}
+               for step, a, b, c, d in steps if step != "equal"]
+    return changed, sum(b - a for step, a, b, _, _ in steps if step != "equal") / max(1, len(before))
+
+
+def drafts_read(work: Path, episode: str) -> list[dict]:
+    """The drafts of earlier episodes the session of ``episode`` read (EARLIER_DRAFTS); [] when all were published."""
+    return read_optional_json(commands_folder(work / "story" / episode) / EARLIER_DRAFTS, []) or []
+
+
+def keep_drafts_read(folder: Path, heard: list[tuple], continues: bool) -> None:
+    """Keep the drafts among the earlier episodes the session is about to read. One that continues an earlier session
+    keeps what that one read, since its draft was told after it."""
+    path = commands_folder(folder) / EARLIER_DRAFTS
+    kept = (read_optional_json(path, []) or []) if continues else []
+    known = {row["episode_id"] for row in kept}
+    rows = [*kept, *({"episode_id": episode, "number": number, "title": script.title, "turns": spoken_turns(script)}
+                     for number, episode, script, draft in heard if draft and episode not in known)]
+    if rows:
+        write_json(path, rows)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def earlier_changes(root: Path, work: Path, episode: str) -> list[dict]:
+    """What the listeners hear otherwise than the session of ``episode`` read it: per earlier episode it read as a draft,
+    the turns changed before that one was published. The script review checks the episode against them. An episode whose
+    earlier one is not published yet, or was written anew since, is not reviewed at all."""
+    outline, changes = file_hash(work / "series_plan.json"), []
+    for row in drafts_read(work, episode):
+        script = published_script(root, row["episode_id"], outline)
+        if script is None:
+            raise AppError(f"Diese Folge baut auf dem Entwurf von Folge {row['number']} auf, die noch nicht veröffentlicht "
+                           f"ist. Zuerst Folge {row['number']} fertigstellen.", code="earlier_draft_unsettled",
+                           status="blocked")
+        turns, share = changed_turns(row["turns"], spoken_turns(script))
+        if share > REPLACED_SHARE:
+            raise AppError(f"Folge {row['number']} wurde neu geschrieben, seit diese Folge auf ihrem Entwurf aufgebaut hat. "
+                           "Diese Folge in einem neuen Lauf schreiben.", code="earlier_draft_unsettled", status="blocked")
+        if turns:
+            changes.append({"episode": row["number"], "title": script.title, "changed_turns": turns})
+    return changes
+
+
+def drafts_replaced(root: Path, work: Path, episode: str, drafts: dict[str, Path | None]) -> bool:
+    """Whether an earlier episode the session of ``episode`` read as a draft is another text by now: as published, else
+    as ``drafts`` holds it (None: about to be written anew). Such an episode is written anew itself."""
+    for row in drafts_read(work, episode):
+        script = published_script(root, row["episode_id"], file_hash(work / "series_plan.json"))
+        if script is None:
+            path = drafts.get(row["episode_id"])
+            if path is None or not path.is_file():
+                return True
+            script = EpisodeScript.model_validate_json(path.read_text(encoding="utf-8"))
+        if changed_turns(row["turns"], spoken_turns(script))[1] > REPLACED_SHARE:
+            return True
+    return False
 
 
 def revision_entry(pipeline, entry: EpisodePlan) -> EpisodePlan:
@@ -699,12 +794,17 @@ def revision_entry(pipeline, entry: EpisodePlan) -> EpisodePlan:
     return entry
 
 
-def session_files(pipeline, plan, entry, material_data) -> dict[str, str]:
-    """The files a session gets beside material.json: the earlier episodes, and for a revision the published episode
-    and the corpus sections it used (its run's sources_used.json), which the draft may keep citing."""
+def session_files(pipeline, plan, entry, material_data, heard: list[tuple] | None = None) -> dict[str, str]:
+    """The files a session gets beside material.json: the earlier episodes (``heard``, earlier_scripts), and for a
+    revision the published episode and the corpus sections it used (its run's sources_used.json), which the draft may
+    keep citing."""
+    from .models import host_labels
     from .runner import manifest_path
-    files = {row["file"]: text for row, text in earlier_episodes(pipeline.root, plan, entry, pipeline.config,
-                                                                 pipeline.work / "series_plan.json")}
+    if heard is None:
+        heard = earlier_scripts(pipeline.root, plan, entry, pipeline.work / "series_plan.json",
+                                getattr(pipeline, "drafts", None))
+    files = {f"earlier/{episode}.md": episode_text(script, number, host_labels(pipeline.config))
+             for number, episode, script, _ in heard}
     if "revision" in material_data:
         files["published.json"] = json.dumps(pipeline.revision["original_script"], ensure_ascii=False, indent=1)
         used = (manifest_path(pipeline.root, pipeline.revision["source_run_id"]).parent / "story" / entry.episode_id /
@@ -744,6 +844,10 @@ def material(pipeline, plan, entry) -> tuple[dict, dict]:
     rate = getattr(pipeline, "rate", SPOKEN_WORDS_PER_MINUTE)
     # Within the 60-minute cap with the pauses a draft of that length is expected to have (agent_length).
     length = agent_length(entry, rate)
+    # A revision of an episode shorter than that floor keeps the published text's (scripting.published_floor, D-296).
+    floor = revision_floor(getattr(pipeline, "revision", None), entry.episode_id)
+    if floor is not None:
+        length["minimum_words"] = min(length["minimum_words"], floor)
     third = getattr(config, "third_host", None)
     material_data = {
         "brief": {"language": config.language, "audience": config.audience_level, "host_names": config.host_names,
@@ -769,7 +873,8 @@ def material(pipeline, plan, entry) -> tuple[dict, dict]:
     single = pipeline.single_group(entry) if hasattr(pipeline, "single_group") else []
     if single:
         material_data["single_group_findings"] = single
-    earlier = earlier_episodes(pipeline.root, plan, entry, config, pipeline.work / "series_plan.json")
+    earlier = earlier_episodes(pipeline.root, plan, entry, config, pipeline.work / "series_plan.json",
+                               getattr(pipeline, "drafts", None))
     if earlier:
         material_data["earlier_episodes"] = [row for row, _ in earlier]
     revision = getattr(pipeline, "revision", None)
@@ -779,7 +884,8 @@ def material(pipeline, plan, entry) -> tuple[dict, dict]:
                                         if revision.get("published_hosts") else {})}
     context = {"entry": entry.model_dump(), "roles": list(host_roles_of(config)),
                "assembled": bool(dossier.assembled), "sources": sources if dossier.assembled else [],
-               "length": length, "rate": rate, "root": str(pipeline.root)}
+               "length": length, "rate": rate, "root": str(pipeline.root),
+               **({"floor_words": floor} if floor is not None else {})}
     return material_data, context
 
 
@@ -1196,7 +1302,10 @@ def write_episode(pipeline, plan, entry) -> list[Path]:
             if path.name != "attempts":
                 shutil.move(str(path), attempt / path.name)
         earlier = attempt if continues else None
-    files = session_files(pipeline, plan, entry, material_data)
+    # Read once, so what is kept of the drafts is what the session gets in earlier/.
+    heard = earlier_scripts(pipeline.root, plan, entry, pipeline.work / "series_plan.json",
+                            getattr(pipeline, "drafts", None))
+    files = session_files(pipeline, plan, entry, material_data, heard)
     # A session that stopped before its draft was accepted (a quota, a timeout, a failed check) on this same material
     # and task: the next one starts from what it left instead of starting over (2026-11-14 review).
     left = {name: (earlier / name).read_text(encoding="utf-8") for name in CONTINUED_FILES
@@ -1206,6 +1315,7 @@ def write_episode(pipeline, plan, entry) -> list[Path]:
     rated = rated_drafts(folder) if earlier is not None else []
     if earlier is None:
         (commands_folder(folder) / "critiques.json").unlink(missing_ok=True)
+    keep_drafts_read(folder, heard, bool(left))
     full = prepare(folder, material=material_data, context={**context, "signature": signature}, task=task,
                    critiques=critiques, files=files)
     hashes = command_hashes(folder)

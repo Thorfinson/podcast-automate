@@ -1,0 +1,9 @@
+This episode was written while an earlier one was still a draft. earlier_changes lists, per earlier
+episode with its number and title, every turn that was changed before it was published: before is what
+the writer of this script had read, after is what the listeners heard (empty when the turn was cut,
+with an empty before when it was added). Nobody heard the before text. Check each place where this
+script refers back to an earlier episode, quotes it, sums it up or builds on it. When it rests on
+something only a before text says, a number, a name, an example, a claim or a wording, raise a
+grounding issue that names the segment, quotes what the listeners heard instead and says how to put the
+passage right. A passage that still fits the after text is no issue, nor is one about a turn that is
+not listed. The earlier episode itself is published and not under review: never ask to change it.

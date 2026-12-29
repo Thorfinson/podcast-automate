@@ -18,6 +18,8 @@ State layout (all JSON-serialisable):
 - ``objections``: audit objections keyed by a stable id, closed only by a passing audit.
 - ``scope_unresolved`` (optional): the second scope pass still split a larger share of the plan; its note goes
   with the plan to the plan gate (plan_tasks).
+- ``extends`` (optional): the finished run this one adds sub-questions to, with the ids of the tasks, discovery
+  questions and requirements that were added or taken over (research_extension).
 - ``accepted_gap`` on a task row: the user's explicit approval to finish without that task. The
   dossier then records the gap; objections that only concern accepted gaps no longer block. A synthesis
   that depends on it goes on without it and names it; any other dependent stays blocked.
@@ -47,13 +49,14 @@ from .question_answering import (ACCESS_GAP_READER, STORY_GENERATION, TaskResear
 from .trial import plan_cap
 from .question_budget import (SOURCE_LABELS, affordable_tasks, budget_projection, content_tasks,
                               expected_calls_per_task, plan_projection, plan_review_message, run_timings)
-from .question_dependencies import (changed_prerequisites, gatekeepers, ordered_tasks, outdated_dependents,
+from .question_dependencies import (JOINED_FEEDBACK, changed_prerequisites, gatekeepers, ordered_tasks, outdated_dependents,
                                     prerequisite_met, prerequisite_refs, revalidate)
 from .question_scope import SCOPE_INSTRUCTIONS, QuestionScopeReview, pending_task, scoped_plan
-from .question_sources import restore_attempts
+from .question_sources import inherited_attempts, restore_attempts
 from .question_synthesis import PROMPT_GENERATION, SynthesisMixin
 from .research_dates import research_day
 from .research_evidence import support_errors
+from .research_extension import ExtensionMixin
 from .research_gap_probe import coverage_terms, gap_id, probe
 from .research_ledger import (CALL_VERSION, VERSION, bootstrap_legacy, check_sources, load_index, public_ledger,
                               read_value, reopenable, save_index, save_value)
@@ -80,13 +83,19 @@ MAX_WEB_ATTEMPTS = 2
 MAX_REOPENINGS = 2
 
 
-def validate_plan(plan, config, discovery, dossier, gaps):
+def validate_plan(plan, config, discovery, dossier, gaps, *, added=None, taken=()):
+    """``added``: the requirement ids a plan covers that only adds to an answered one (research_extension), and
+    ``taken`` the ids of the sub-questions already there. That plan need not carry the series goal's aims again."""
     ordered_tasks(plan.tasks)
-    requirements = {r["id"] for r in requirements_for(config)}
+    requirements = {r["id"] for r in requirements_for(config)} if added is None else set(added)
     questions = {q.id for q in discovery.questions}
     finding_ids = {f.id for f in dossier.findings} if dossier else set()
     if len({t.id for t in plan.tasks}) != len(plan.tasks):
         raise AppError("Doppelte Recherchefragen im Arbeitsplan.", code="invalid_question_plan", status="blocked")
+    reused = sorted({t.id for t in plan.tasks} & set(taken))
+    if reused:
+        raise AppError("Diese Kennungen tragen schon beantwortete Teilfragen; neue Teilfragen brauchen eigene: "
+                       + ", ".join(reused) + ".", code="invalid_question_plan", status="blocked")
     for field, expected in (("requirement_ids", requirements), ("question_ids", questions), ("gap_ids", set(gaps))):
         actual = {value for task in plan.tasks for value in getattr(task, field)}
         if actual != expected:
@@ -94,17 +103,17 @@ def validate_plan(plan, config, discovery, dossier, gaps):
                            code="invalid_question_plan", status="blocked")
     if any(not set(t.finding_ids) <= finding_ids for t in plan.tasks):
         raise AppError("Rechercheplan verweist auf unbekannte Befunde.", code="invalid_question_plan", status="blocked")
-    check_aims(plan, config)
+    check_aims(plan, config, weigh_goal=added is None)
 
 
-def check_aims(plan, config):
+def check_aims(plan, config, *, weigh_goal=True):
     """An explain task names the works to read; a series meant mainly to explain or to apply gets tasks that do so
     (2026-09-30: all 18 questions of both series were planned as evidence audits)."""
     unnamed = [t.id for t in plan.tasks if t.aim == "explain" and not t.primary_works]
     if unnamed:
         raise AppError("Erklär-Aufgaben nennen die Werke, aus denen die Theorie erklärt wird (primary_works): "
                        + ", ".join(unnamed) + ".", code="invalid_question_plan", status="blocked")
-    goal = config.series_goal or {}
+    goal = (config.series_goal or {}) if weigh_goal else {}
     for aim, weight, name in (("explain", goal.get("understand", 0), "zu erklären"),
                               ("build", goal.get("apply", 0), "praktisch anzuwenden")):
         if weight >= 2 and not any(t.aim == aim for t in plan.tasks):
@@ -166,12 +175,15 @@ def render_question_ledger(public, budget, phase, lookup, *, language):
     return "\n".join(lines)
 
 
-class QuestionResearch(TaskResearchMixin, SynthesisMixin):
+class QuestionResearch(TaskResearchMixin, SynthesisMixin, ExtensionMixin):
     def __init__(self, root, work, config, invoke, progress, *, limits=None, accepted=None, retries=None, access_gaps=None,
                  disputes=None, residual=None, plan_gate=None, workers=1, advisor=False):
         self.root, self.work, self.config, self.invoke, self.progress = root, work, config, invoke, progress
         # An earlier run's stored sources, reused instead of downloaded when a search picks them (sources.load_library).
-        self.library = load_library(root, (read_optional_json(work / "research_request.json", {}) or {}).get("seed_corpus"))
+        request = read_optional_json(work / "research_request.json", {}) or {}
+        self.library = load_library(root, request.get("seed_corpus"))
+        # The finished run this one adds focus questions to, and its ledger once read (research_extension); None else.
+        self.extends, self.extended = request.get("extends"), None
         # Whether a blocked question gets the advisor's second opinion before the run stops (research_advisor).
         self.advisor = advisor
         self.folder = work / "question_research"
@@ -179,6 +191,8 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
         self.reader = None
         self.index = None
         self.attempts = None
+        # How many of the attempts were the extended run's: they count against its limit, not against this run's.
+        self.inherited = 0
         self.limits = limits or (lambda: self.config.research_limits)
         # Explicit gap approvals, read afresh on every pass so an approval written during a run counts.
         self.accepted = accepted or (lambda: {})
@@ -290,6 +304,16 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
             self.progress(activity)
         else:
             self.save(activity)
+
+    def load_attempts(self):
+        self.attempts = restore_attempts(self.folder, self.index)
+        self.inherited = len(inherited_attempts(self.folder))
+
+    def sources_used(self):
+        """The source candidates this run attempted itself, which its source limit counts."""
+        if self.attempts is None:
+            self.load_attempts()
+        return len(self.attempts) - self.inherited
 
     def set_index(self, index):
         signature = digest(index.model_dump())
@@ -576,8 +600,6 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
                        if row["status"] == "blocked" and not row.get("accepted_gap")
                        and row.get("outcome") not in {"prerequisite_block", "audit_block"}
                        and (row.get("advice") or {}).get("key") != block_key(row)]
-            if blocked and self.attempts is None:
-                self.attempts = restore_attempts(self.folder, self.index)
         reopened = []
         if self.workers == 1:
             for task_id in blocked:
@@ -630,7 +652,7 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
         counts = self.budget_counts()
         rounds = counts.get("search_rounds", 0)
         search = rounds < self.limits().search_rounds if search is None else search
-        limits = {"sources": {"used": len(self.attempts), "limit": self.limits().sources},
+        limits = {"sources": {"used": self.sources_used(), "limit": self.limits().sources},
                   "search_rounds": {"used": rounds, "limit": self.limits().search_rounds},
                   "model_calls": {"used": counts.get("model_calls", 0), "limit": self.limits().model_calls}}
         # The index holds the failure of every search; receipts written before 2026-12-23 repeat them all.
@@ -703,7 +725,7 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
         self.state["budget_projection"] = budget_projection(self.work, self.state, self.limits(), budget_request,
                                                             root=self.root)
         if self.attempts is not None:
-            self.state["source_attempt_count"] = len(self.attempts)
+            self.state["source_attempt_count"] = self.sources_used()
         save_value(self.folder / "state.json", self.state)
         write_json(self.folder / "gap_probes.json", self.state.get("gap_probes", []))
         public = public_ledger(self.state, self.index)
@@ -741,8 +763,11 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
         rechecks = rechecks or {}
         for task_id in stale:
             # Scoped by the passages of the prerequisites whose answers changed since its verification.
-            changed = changed_prerequisites(specs[task_id].get("depends_on", []), self.state, rows[task_id].get("verification"))
-            revalidate(rows[task_id], scope_refs=prerequisite_refs(self.state, changed))
+            verification = rows[task_id].get("verification")
+            changed = changed_prerequisites(specs[task_id].get("depends_on", []), self.state, verification)
+            joined = [tid for tid in changed if tid not in (verification or {}).get("prerequisite_hashes", {})]
+            revalidate(rows[task_id], scope_refs=prerequisite_refs(self.state, changed),
+                       feedback=[JOINED_FEEDBACK + ", ".join(joined) + "."] if joined else None)
         for task_id, errors in rechecks.items():
             revalidate(rows[task_id], activity="Geprüfte Antwort wird nach geänderten Prüfregeln erneut geprüft",
                        feedback=["This answer was verified under earlier checks and is reviewed again under today's. Keep "
@@ -773,6 +798,8 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
         binding = digest({"brief": quality_brief(self.config), "questions": [q.model_dump() for q in discovery.questions],
                           "initial_sources": [(s.id, s.raw_hash, s.text_hash) for s in index.sources]})
         path = self.folder / "state.json"
+        if self.extends and not path.exists():
+            self.begin_extension(discovery, index, binding)
         if path.exists():
             self.state = read_value(path)
             if self.state["version"] != VERSION or self.state["input_hash"] != binding:
@@ -782,7 +809,7 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
                 raise AppError("Quellenindex passt nicht zum Recherchestand.", code="invalid_source_snapshot", status="blocked")
             check_sources(self.root, self.index)
             self.reader = SourceReader(self.index)
-            self.attempts = restore_attempts(self.folder, self.index)
+            self.load_attempts()
             unstarted = all(row["status"] not in {"verified", "blocked"} for row in self.state["tasks"].values())
             rechecks = {}
             tasks = QuestionPlan.model_validate(self.state["plan"]).tasks
@@ -869,7 +896,7 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
                       **({"content_cap": planning_budget["content_cap"]}
                          if planning_budget and planning_budget.get("content_cap") else {})}
         self.set_index(index)
-        self.attempts = restore_attempts(self.folder, index)
+        self.load_attempts()
         # Model-free: a lexical pass that asks whether each declared gap already has
         # candidate sections in the corpus. It costs nothing and blocks nothing yet.
         self.state["gap_probes"] = probe(index, gaps, gap_terms=coverage_terms(dossier) if dossier else {})
@@ -905,7 +932,8 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
         limit = self.limits().model_calls
         per_task, source = expected_calls_per_task(self.work, self.root, self.state)
         affordable = affordable_tasks(used, limit, per_task)
-        content = content_tasks(self.config) if cap is None else None
+        content = content_tasks(self.config, len(self.extends["requirement_ids"]) if self.extends else None) \
+            if cap is None else None
         allowance = {"used": used, "approved_limit": limit, "minimum_calls_per_task": 2,
                      "expected_calls_per_task": per_task, "expected_calls_source": source,
                      "max_tasks": min(cap or content or affordable, affordable),
@@ -961,18 +989,24 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
         self.progress(f"Der Rechercheplan wird auf höchstens {cap} Teilfragen neu zugeschnitten")
         suffix = f"_cap{cap}"
         planning_budget = self.planning_allowance(self.folder / f"planning_budget{suffix}.json", cap=cap)
-        plan, groups, note = self.plan_tasks(discovery, dossier, gaps, planning_budget, suffix,
-                                             generation=self.prompt_generation)
+        if self.extends:
+            # Only the added sub-questions are cut again; the answered ones and their answers stay.
+            plan, groups, note = self.plan_tasks(self.added_discovery(discovery), None, {}, planning_budget, suffix,
+                                                 generation=self.prompt_generation)
+            self.join_plan(plan, groups)
+        else:
+            plan, groups, note = self.plan_tasks(discovery, dossier, gaps, planning_budget, suffix,
+                                                 generation=self.prompt_generation)
+            self.state.update(plan=plan.model_dump(), tasks={t.id: pending_task() for t in plan.tasks}, task_groups=groups,
+                              dirty_tasks=[t.id for t in plan.tasks], active_tasks=[])
+            self.state["gap_probes"] = probe(self.index, gaps, gap_terms=coverage_terms(dossier) if dossier else {})
         self.state.pop("scope_unresolved", None)
         if note:
             self.state["scope_unresolved"] = note
-        self.state.update(plan=plan.model_dump(), tasks={t.id: pending_task() for t in plan.tasks}, task_groups=groups,
-                          dirty_tasks=[t.id for t in plan.tasks], active_tasks=[],
-                          plan_caps=[*self.state.get("plan_caps", []), cap],
+        self.state.update(plan_caps=[*self.state.get("plan_caps", []), cap],
                           plan_revisions=[*self.state.get("plan_revisions", []),
                                           {"cap": cap, "previous_plan_hash": previous,
-                                           "plan_hash": digest(plan.model_dump()), "tasks": len(plan.tasks)}])
-        self.state["gap_probes"] = probe(self.index, gaps, gap_terms=coverage_terms(dossier) if dossier else {})
+                                           "plan_hash": digest(self.state["plan"]), "tasks": len(plan.tasks)}])
         self.save(f"Rechercheplan mit {len(plan.tasks)} Teilfragen gespeichert – wartet auf Freigabe")
 
     def plan_tasks(self, discovery, dossier, gaps, planning_budget, suffix="", *, generation):
@@ -980,10 +1014,19 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
         note of a second pass that still split a larger share (None when the review converged). ``generation`` is the
         run's prompt generation: from STORY_GENERATION on the plan also asks for the story a listener follows."""
         story = generation >= STORY_GENERATION
+        # A plan that only adds to an answered one covers the added requirements and knows the questions already there.
+        answered = [{"id": spec["id"], "question": spec["question"]} for spec in self.earlier_tasks()]
+        taken = [row["id"] for row in answered]
+        added = self.extends["requirement_ids"] if self.extends else None
+
+        def validated(candidate):
+            validate_plan(candidate, self.config, discovery, dossier, gaps, added=added, taken=taken)
         prompt = (TERMINOLOGY + TEACHING_SCOPE +
             instructions("question_plan", language=self.config.language) +
-            (" " + instructions("story_plan") if story else "") + "\n" + json.dumps({
-                "brief": quality_brief(self.config), **research_day(self.config, self.work),
+            (" " + instructions("story_plan") if story else "") +
+            (" " + instructions("question_plan_extension") if answered else "") + "\n" + json.dumps({
+                "brief": self.plan_brief(), **research_day(self.config, self.work),
+                **({"answered_questions": answered} if answered else {}),
                 "questions": [q.model_dump() for q in discovery.questions],
                 "gaps": gaps, "existing_findings": [f.model_dump() for f in dossier.findings] if dossier else []}, ensure_ascii=False))
         if planning_budget is not None:
@@ -1013,7 +1056,7 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
                     "Überblicksfragen sind keine Voraussetzung.", code="invalid_question_plan", status="blocked")
 
         def check_plan(candidate, final):
-            validate_plan(candidate, self.config, discovery, dossier, gaps)
+            validated(candidate)
             within_cap(candidate, final, max_tasks)
             spread(candidate, final)
 
@@ -1024,8 +1067,8 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
             self.progress("Der Rechercheplan wird nach einer Aktualisierung neu angefragt")
         # ".deps": the plan prompt that sets prerequisites only for content (2026-09-30); ".story": the story rule.
         plan = self.call(self.folder, "plan" + suffix, QuestionPlan, prompt, validate=check_plan,
-                         tag=".deps" + (".story" if story else ""))
-        validate_plan(plan, self.config, discovery, dossier, gaps)
+                         tag=".deps" + (".story" if story else "") + (".extend" if answered else ""))
+        validated(plan)
         groups, note = {}, None
         # Separate model calls, bounded to two passes; no source-reading budget is
         # spent on a plan whose obligations are still bundled into broad chapters.
@@ -1039,8 +1082,8 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
             current = plan
 
             def check_scope(review, final, current=current):
-                candidate, _ = scoped_plan(current, review)
-                validate_plan(candidate, self.config, discovery, dossier, gaps)
+                candidate, _ = scoped_plan(current, review, taken)
+                validated(candidate)
                 # A split may not push the plan past the cap; a plan already above it is not the reviewer's to shrink.
                 within_cap(candidate, final, max(max_tasks, len(current.tasks)) if max_tasks else None)
 
@@ -1048,8 +1091,8 @@ class QuestionResearch(TaskResearchMixin, SynthesisMixin):
             retire_stale_receipt(self.folder, f"scope_{attempt}" + suffix, QuestionScopeReview, scope_prompt)
             review = self.call(self.folder, f"scope_{attempt}" + suffix, QuestionScopeReview, scope_prompt,
                                validate=check_scope)
-            candidate, splits = scoped_plan(plan, review)
-            validate_plan(candidate, self.config, discovery, dossier, gaps)
+            candidate, splits = scoped_plan(plan, review, taken)
+            validated(candidate)
             # A second pass that still splits a few tasks has nearly converged: its splits are adopted, within the task
             # cap its check already enforced (Ontologies, 2026-09-30: 3 of 56 tasks split again stopped the whole run).
             if attempt == 1 and len(splits) > max(1, len(current.tasks) // 10):

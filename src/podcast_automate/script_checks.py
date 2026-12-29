@@ -242,10 +242,20 @@ def word_budget(episode: EpisodePlan, factor=1.0, rate=SPOKEN_WORDS_PER_MINUTE) 
                             for scene, count in zip(episode.scenes, steps)}}
 
 
+def revision_floor(revision: dict | None, episode_id: str) -> int | None:
+    """The least words a revision of an episode shorter than its plan allows is held to (scripting.published_floor), or
+    None: for any other run, another episode, and a revision begun before D-296."""
+    if not revision or (revision.get("original_script") or {}).get("episode_id") != episode_id:
+        return None
+    return revision.get("minimum_words")
+
+
 def validate_script(script: EpisodeScript, episode: EpisodePlan, *, check_duration=True,
-                    roles: tuple[str, ...] = TWO_HOSTS, rate: float = SPOKEN_WORDS_PER_MINUTE) -> list[str]:
+                    roles: tuple[str, ...] = TWO_HOSTS, rate: float = SPOKEN_WORDS_PER_MINUTE,
+                    floor_words: int | None = None) -> list[str]:
     """Every defect of ``script`` against its plan. ``roles`` are the project's hosts (models.host_roles_of): each
-    speaks, and no other does. ``rate`` is the run's words a minute (word_budget)."""
+    speaks, and no other does. ``rate`` is the run's words a minute (word_budget). ``floor_words`` are enough words
+    where the plan asks more (revision_floor)."""
     errors = []
     if script.episode_id != episode.episode_id or script.purpose != "deep_dive":
         errors.append("Keep the requested episode ID and deep_dive purpose.")
@@ -284,17 +294,19 @@ def validate_script(script: EpisodeScript, episode: EpisodePlan, *, check_durati
     if check_duration and metrics["estimated_minutes"] > MAX_EPISODE_MINUTES:
         errors.append(f"The planned speech estimate exceeds {MAX_EPISODE_MINUTES} minutes; shorten without losing "
                       "the explanation.")
-    if check_duration and metrics["estimated_minutes"] < episode.target_minutes * MIN_DURATION_SHARE:
+    if check_duration and metrics["estimated_minutes"] < episode.target_minutes * MIN_DURATION_SHARE and (
+            floor_words is None or metrics["words"] < floor_words):
         # With the numbers since 2026-10-03: told only "less than 85%", the Transformer writer added about a tenth
         # per correction and fell short three times in a row.
         pauses = sum(s.pause_after_ms for s in script.segments) / 60_000
 
         def words_for(minutes):
             return math.ceil((minutes - pauses) * rate)
+        least = words_for(episode.target_minutes * MIN_DURATION_SHARE)
+        least = least if floor_words is None else min(least, floor_words)
         errors.append(f"The script delivers less than {MIN_DURATION_SHARE:.0%} of the planned duration: {metrics['words']} "
                       f"spoken words make about {metrics['estimated_minutes']:.1f} of {episode.target_minutes:g} planned "
-                      f"minutes at {rate:g} words per minute. Write at least "
-                      f"{words_for(episode.target_minutes * MIN_DURATION_SHARE)} words, about "
+                      f"minutes at {rate:g} words per minute. Write at least {least} words, about "
                       f"{words_for(episode.target_minutes)} for the full plan. Develop the missing "
                       "reasoning, worked steps and consequences; do not fill the gap with repetition or longer pauses.")
     return errors
@@ -464,10 +476,12 @@ def outline_hash(work: Path) -> str:
 # v17 (2026-10-19): a fact whose finding a later scene introduces is moved there or asked as that scene's open
 # question, never given the later finding's ID, which validate_script rejects (D-175).
 # v18 (2026-11-14 review): a point that only research could fix says so (ScriptIssue.source_limit) and stays a note.
-SCRIPT_REVIEW_VERSION = "script_review.v18-source-limit"
+# v19 (2026-12-28): a callback to an earlier episode is no defect because the review has only that episode's summary;
+# the writer read its published text (prompts/script_review_corpus.txt, D-295).
+SCRIPT_REVIEW_VERSION = "script_review.v19-callbacks"
 # Earlier versions whose saved verdict stands on resume when nothing in it blocks (script_pipeline.saved_verdict_stands):
-# a passed review is not asked again for a rule that only adds a way for a point to be a note.
-RELAXED_REVIEW_VERSIONS = ("script_review.v17-scene-order",)
+# a passed review is not asked again for a rule that only adds a way for a point to be a note or no point at all.
+RELAXED_REVIEW_VERSIONS = ("script_review.v17-scene-order", "script_review.v18-source-limit")
 # Deliberately independent of SCRIPT_REVIEW_VERSION: a review-policy bump must re-review the saved
 # draft, which script_pipeline does through the versions it stores in the checkpoint, and must not
 # discard the draft and its consumed repair allowance.

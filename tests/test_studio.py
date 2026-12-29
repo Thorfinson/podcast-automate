@@ -149,7 +149,7 @@ class OutlineGateTests(fixtures.ScriptProjectCase):
                          [{"language": "English", "settings_page": "Settings"},
                           {"language": "German", "settings_page": "Einstellungen"},
                           {"language": "German", "settings_page": "Einstellungen"}])
-        self.assertEqual({version for _, version in payloads}, {"studio_brief.v8-ui-language"})
+        self.assertEqual({version for _, version in payloads}, {"studio_brief.v9-added-questions"})
         self.assertEqual([payload["brief"].get("trial") for payload, _ in payloads], [None, None, True])
 
     def test_worker_uses_selected_model_for_assistant_and_initial_research(self):
@@ -616,11 +616,9 @@ class StudioHttpTests(unittest.TestCase):
         (work / "plan_approval.json").unlink()
         self.assertEqual(resume({"action": "episodes"}), (None, None), "an outline no longer approved")
         # The worker finishes the stopped run, then writes ep_002 and reviews the series, as "episodes" would have.
-        finished = [Mock(status="completed"), Mock(status="completed")]
-        for item in finished:
-            item.model_dump.return_value = {"status": "completed"}
-        with patch("podcast_automate.studio_worker.run_script", side_effect=finished) as written, \
-                patch("podcast_automate.studio_worker.next_episode", side_effect=["ep_002", None, None]), \
+        with patch("podcast_automate.studio_worker.run_script", side_effect=episode_run()) as written, \
+                patch("podcast_automate.studio_worker.outline_episodes", return_value=unwritten("ep_001", "ep_002")), \
+                patch("podcast_automate.studio_worker.next_episode", return_value=None), \
                 patch("podcast_automate.studio_worker.express_published") as express, \
                 patch("podcast_automate.studio_worker.series_review_after", return_value={"status": "completed"}):
             result = perform(self.root, {"action": "resume", "run_id": "run_ep1", "series": "run_outline", "text": {}})
@@ -629,12 +627,22 @@ class StudioHttpTests(unittest.TestCase):
         self.assertEqual(express.call_count, 2, "each episode's reading is placed once")
         self.assertEqual(result["series_review"], {"status": "completed"})
         # A resumed run that stops again ends the job there, as "episodes" stops where one stops.
-        stopped = Mock(status="blocked")
-        stopped.model_dump.return_value = {"status": "blocked"}
-        with patch("podcast_automate.studio_worker.run_script", return_value=stopped) as written, \
-                patch("podcast_automate.studio_worker.express_published"):
+        with patch("podcast_automate.studio_worker.run_script", side_effect=episode_run("blocked")) as written, \
+                patch("podcast_automate.studio_worker.outline_episodes", return_value=unwritten("ep_001", "ep_002")), \
+                patch("podcast_automate.studio_worker.express_published") as express:
             result = perform(self.root, {"action": "resume", "run_id": "run_ep1", "series": "run_outline", "text": {}})
-        self.assertEqual((written.call_count, result), (1, {"run": {"status": "blocked"}}), "a run that stops again")
+        self.assertEqual((written.call_count, result["run"]["status"]), (1, "blocked"), "a run that stops again")
+        self.assertEqual((express.call_count, list(result)), (0, ["run"]))
+        # One that ended while it published its episode is finished first; the rest follows.
+        with patch("podcast_automate.studio_worker.run_script", side_effect=episode_run()) as written, \
+                patch("podcast_automate.studio_worker.outline_episodes", return_value=unwritten("ep_002")), \
+                patch("podcast_automate.studio_worker.next_episode", return_value=None), \
+                patch("podcast_automate.studio_worker.express_published") as express, \
+                patch("podcast_automate.studio_worker.series_review_after", return_value={"status": "completed"}):
+            perform(self.root, {"action": "resume", "run_id": "run_ep1", "series": "run_outline", "text": {}})
+        self.assertEqual([(call.kwargs.get("run_id"), call.kwargs.get("episode")) for call in written.call_args_list],
+                         [("run_ep1", None), (None, "ep_002")])
+        self.assertEqual(express.call_count, 2)
 
     def test_a_revision_from_the_reader_may_carry_its_own_length(self):
         """2026-11-08: Geld verstehen ep_003 was to be retold in about 38 of its planned 58 minutes. The reader shows
@@ -788,12 +796,9 @@ class StudioHttpTests(unittest.TestCase):
         self.app.workers.clear()
 
         # The worker hands the length to every episode it writes.
-        def completed():
-            run = Mock(status="completed")
-            run.model_dump.return_value = {"status": "completed"}
-            return run
-        with patch("podcast_automate.studio_worker.run_script", side_effect=[completed(), completed()]) as written, \
-                patch("podcast_automate.studio_worker.next_episode", side_effect=["ep_001", "ep_002", None, None]), \
+        with patch("podcast_automate.studio_worker.run_script", side_effect=episode_run()) as written, \
+                patch("podcast_automate.studio_worker.outline_episodes", return_value=unwritten("ep_001", "ep_002")), \
+                patch("podcast_automate.studio_worker.next_episode", return_value=None), \
                 patch("podcast_automate.studio_worker.express_published"), \
                 patch("podcast_automate.studio_worker.series_review_after", return_value={"status": "completed"}):
             perform(self.root, {"action": "episodes", "run_id": "run_outline", "minutes": 35, "text": {}})
@@ -806,8 +811,11 @@ class StudioHttpTests(unittest.TestCase):
                                                           stages={}).model_dump(mode="json"))
         write_json(run / "script_request.json", {"episode": "ep_001", "require_plan_approval": False, "execution": {}})
         write_json(run / "inputs.json", {"episode_minutes": 35})
-        with patch("podcast_automate.studio_worker.run_script", side_effect=[completed(), completed()]) as written, \
-                patch("podcast_automate.studio_worker.next_episode", side_effect=["ep_002", None, None]), \
+        for folder in ("run_ep1", "run_outline"):
+            write_json(self.root / "runs" / folder / "series_plan.json", {"episodes": []})
+        with patch("podcast_automate.studio_worker.run_script", side_effect=episode_run()) as written, \
+                patch("podcast_automate.studio_worker.outline_episodes", return_value=unwritten("ep_001", "ep_002")), \
+                patch("podcast_automate.studio_worker.next_episode", return_value=None), \
                 patch("podcast_automate.studio_worker.express_published"), \
                 patch("podcast_automate.studio_worker.series_review_after", return_value={"status": "completed"}):
             perform(self.root, {"action": "resume", "run_id": "run_ep1", "series": "run_outline", "text": {}})
@@ -2223,6 +2231,62 @@ class WorkspaceSettingsTests(unittest.TestCase):
         self.assertFalse(self.view()["global"])
 
 
+def episode_run(status="completed"):
+    """A stand-in for run_script that writes nothing and ends as ``status``."""
+    def write(root, *, episode=None, run_id=None, **kwargs):
+        return RunManifest(run_id=run_id or f"run_{episode}", kind="script", project_hash="p", input_hash="i",
+                           status=status, stages={})
+    return write
+
+
+def unwritten(*episodes):
+    return [{"episode_id": episode, "title": episode, "run_id": None} for episode in episodes]
+
+
+class SeriesAheadTests(unittest.TestCase):
+    """D-293: the Studio shows the episodes a series works on beside the one its job shows, and a stopped worker leaves
+    none of their runs marked as running."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        for episode, stage in (("ep_001", "review"), ("ep_002", "story")):
+            write_yaml(self.root / f"runs/run_{episode}/run_manifest.yaml", self.running(episode, stage))
+        write_json(self.root / "studio/series_runs.json", {"outline": "run_outline", "stopping": False, "runs": [
+            {"episode": "ep_001", "run_id": "run_ep_001", "state": "reviewing"},
+            {"episode": "ep_002", "run_id": "run_ep_002", "state": "writing"}]})
+        self.job = {"id": "job_series", "action": "episodes", "status": "running", "outline": "run_outline",
+                    "run": self.running("ep_001", "review")}
+        write_json(self.root / "studio/job.json", self.job)
+
+    @staticmethod
+    def running(episode, stage):
+        return RunManifest(run_id=f"run_{episode}", kind="script", project_hash="p", input_hash="i", status="running",
+                           stages={name: StageRecord(status="running" if name == stage else "pending")
+                                   for name in ("story", "review")}).model_dump(mode="json")
+
+    def test_a_stopped_worker_leaves_every_run_of_the_series_open(self):
+        job = record_interruption(self.root, expected_job_id="job_series")
+        self.assertEqual((job["status"], job["run"]["stages"]["review"]["error"]["code"]), ("interrupted", "interrupted"))
+        ahead = read_yaml(self.root / "runs/run_ep_002/run_manifest.yaml")
+        self.assertEqual((ahead["status"], ahead["stages"]["story"]["status"]), ("pending", "pending"))
+        self.assertEqual({row["state"] for row in read_json(self.root / "studio/series_runs.json")["runs"]}, {"stopped"})
+
+    def test_a_stopped_job_of_one_episode_leaves_the_series_runs_alone(self):
+        write_json(self.root / "studio/job.json", {**self.job, "action": "episode"})
+        record_interruption(self.root, expected_job_id="job_series")
+        self.assertEqual(read_yaml(self.root / "runs/run_ep_002/run_manifest.yaml")["status"], "running")
+
+    def test_the_running_job_names_the_episodes_beside_its_own(self):
+        app = Studio(self.root.parent)
+        with patch.object(app, "worker", return_value=Mock()):
+            self.assertEqual(app.job(self.root)["series_ahead"], [{"episode": "ep_002", "state": "writing"}])
+            self.assertNotIn("series_ahead", app.job(self.root, light=True), "the project card stays light")
+            write_json(self.root / "studio/job.json", {**self.job, "outline": "run_other"})
+            self.assertNotIn("series_ahead", app.job(self.root), "the runs of another outline's series")
+
+
 class StopAfterEpisodeTests(unittest.TestCase):
     """D-207, „Nach dieser Folge anhalten“ (2026-11-10: the user wanted Geld S2's „Alle restlichen“ to end after episode
     2, and only stopping it at the next episode's start could do that): the series job ends once the episode it
@@ -2234,13 +2298,16 @@ class StopAfterEpisodeTests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         write_json(self.root / "studio/job.json", {"id": "job_series", "action": "episodes", "status": "running"})
 
-    def series(self, *, wish_for=None, run=None, wish=None):
+    def series(self, *, wish_for=None, resumed=None, wish=None):
         """write_in_order over three outline episodes with the pipeline replaced; the wish arrives while ep_001 runs.
         ``wish_for`` names a job as a wish from before 2026-11-14 did; ``wish`` is the whole record."""
         from podcast_automate import studio_worker
         written, read = [], []
 
-        def write(root, *, episode, **kwargs):
+        def write(root, *, episode=None, run_id=None, place=None, **kwargs):
+            if run_id:
+                return RunManifest(run_id=run_id, kind="script", project_hash="p", input_hash="i", status="completed",
+                                   stages={})
             if (wish_for or wish) and not written:
                 write_json(root / "studio/stop_after_episode.json", wish or {"job_id": wish_for, "asked_at": "now"})
             written.append(episode)
@@ -2249,12 +2316,14 @@ class StopAfterEpisodeTests(unittest.TestCase):
 
         def upcoming(root, outline):
             return next((e for e in ("ep_001", "ep_002", "ep_003") if e not in written), None)
+        write_yaml(self.root / "project.yaml", TopicBrief(topic="Probe").model_dump(mode="json"))
         with patch.object(studio_worker, "run_script", side_effect=write), \
                 patch.object(studio_worker, "next_episode", side_effect=upcoming), \
+                patch.object(studio_worker, "outline_episodes", return_value=unwritten("ep_001", "ep_002", "ep_003")), \
                 patch.object(studio_worker, "express_published", side_effect=lambda root, run, key: read.append(run.run_id)), \
                 patch.object(studio_worker, "series_review_after", return_value={"status": "completed"}), \
                 patch.object(studio_worker, "probe_key", return_value=None):
-            result = studio_worker.write_in_order(self.root, "run_outline", {}, {}, {}, chain=True, run=run)
+            result = studio_worker.write_in_order(self.root, "run_outline", {}, {}, {}, chain=True, resumed=resumed)
         return result, written, read
 
     def test_the_job_ends_after_the_episode_it_writes_with_its_tags_read(self):
@@ -2302,10 +2371,9 @@ class StopAfterEpisodeTests(unittest.TestCase):
         self.assertFalse(wish.exists(), "a wish of an older job is not the paused job's")
 
     def test_a_resumed_series_stops_before_its_next_episode(self):
+        """The resumed run had published its episode: the wish ends the series before the next one begins."""
         write_json(self.root / "studio/stop_after_episode.json", {"job_id": "job_series", "asked_at": "now"})
-        resumed = RunManifest(run_id="run_resumed", kind="script", project_hash="p", input_hash="i",
-                              status="completed", stages={})
-        result, written, _ = self.series(run=resumed)
+        result, written, _ = self.series(resumed="run_resumed")
         self.assertEqual(written, [])
         self.assertEqual((result["run"]["run_id"], result["next_episode"]), ("run_resumed", "ep_001"))
 

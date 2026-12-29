@@ -431,6 +431,7 @@
  "error.code.delete_confirmation": "Das Löschen des Projekts braucht deine ausdrückliche Bestätigung.",
  "error.code.description_too_long": "Beschreibung, Kapitel und Transparenzhinweis sind länger als erlaubt.",
  "error.code.duration_exceeded": "Die Aufnahme ist länger als erlaubt.",
+ "error.code.earlier_draft_unsettled": "Diese Folge baut auf dem Entwurf einer früheren Folge auf, die noch nicht veröffentlicht oder seither neu geschrieben ist. Zuerst die frühere Folge fertigstellen oder diese Folge neu schreiben.",
  "error.code.elevenlabs_authentication": "ElevenLabs hat den Key nicht angenommen. Einen gültigen ElevenLabs-Key hinterlegen.",
  "error.code.elevenlabs_busy": "ElevenLabs ist ausgelastet oder die Zahl gleichzeitiger Anfragen ist erreicht.",
  "error.code.elevenlabs_connection": "Die Verbindung zu ElevenLabs wurde unterbrochen. Später fortsetzen; fertige Abschnitte bleiben gespeichert.",
@@ -440,6 +441,8 @@
  "error.code.elevenlabs_unavailable": "ElevenLabs ist vorübergehend nicht erreichbar. Später fortsetzen; fertige Abschnitte bleiben gespeichert.",
  "error.code.episode_busy": "Diese Folge wird gerade vertont.",
  "error.code.episodes_locked": "Eine frühere Folge ließ sich nicht ins Archiv verschieben, vermutlich ist eine Datei darin geöffnet. Das abschließen, dann fortsetzen.",
+ "error.code.extension_brief_changed": "Nachtragen geht nur, wenn seit der Recherche ausschließlich Fokusfragen am Ende des Auftrags dazugekommen sind. Nach anderen Änderungen die Recherche neu beginnen.",
+ "error.code.extension_run_unsuitable": "Zu dieser Recherche lässt sich nichts nachtragen: Sie ist nicht abgeschlossen oder stammt aus einer älteren Fassung des Studios. Die Recherche neu beginnen.",
  "error.code.ffmpeg_missing": "FFmpeg wurde nicht gefunden. Installieren, damit das Studio Audio montieren kann.",
  "error.code.ffprobe_missing": "ffprobe, ein Teil von FFmpeg, wurde nicht gefunden. FFmpeg vollständig installieren.",
  "error.code.forbidden": "Das Studio hat die Anfrage aus Sicherheitsgründen abgewiesen. Das Studio über seine eigene Adresse öffnen und erneut versuchen.",
@@ -972,6 +975,15 @@
  "research.restart_hint": "Das startet einen neuen Recherchelauf. Den bisherigen Stand kannst du unten lesen.",
  "research.seed_corpus": "Quellen der bisherigen Recherche als Startbibliothek anbieten: gewählte werden übernommen statt neu geladen, gesucht wird trotzdem neu und aktuell",
  "research.again": "Neu recherchieren",
+ "research.extension.title": {
+  "one": "1 neue Frage seit dieser Recherche",
+  "other": "{count} neue Fragen seit dieser Recherche"
+ },
+ "research.extension.hint": {
+  "one": "Nachtragen recherchiert nur die neuen Fragen. Die beantwortete Teilfrage und alle Quellen bleiben; am Ende wird das Ganze noch einmal geprüft.",
+  "other": "Nachtragen recherchiert nur die neuen Fragen. Die {count} beantworteten Teilfragen und alle Quellen bleiben; am Ende wird das Ganze noch einmal geprüft."
+ },
+ "research.extension.start": "Neue Fragen nachtragen",
  "research.automatic": "Quellen suchen, lesen, nachrecherchieren und prüfen läuft nach dem Start automatisch.",
  "research.previous_dossier": "Bisheriges Dossier · wird neu recherchiert",
  "research.toc": "Inhalt des Dossiers",
@@ -2085,6 +2097,10 @@
  "plan.approve": "Plan freigeben und starten",
  "plan.hint": "Ohne Freigabe wird kein Modellaufruf verbraucht. Mit einer Obergrenze wird der Plan einmal neu zugeschnitten (Planungsaufrufe) und erneut zur Freigabe vorgelegt; die Freigabe gilt immer genau für den angezeigten Plan.",
  "plan.approve_raise": "Plan freigeben und Limits anheben",
+ "plan.earlier": {
+  "one": "Nachtrag: Die Teilfrage der früheren Recherche ist beantwortet und bleibt; geplant sind nur die neuen.",
+  "other": "Nachtrag: Die {count} Teilfragen der früheren Recherche sind beantwortet und bleiben; geplant sind nur die neuen."
+ },
  "plan.fits": {
   "one": "Die Recherche plant 1 Teilfrage: etwa {hours} Stunden, {calls} Aufrufe, {sources} Quellen und {rounds} Suchrunden; das passt in deine Limits.",
   "other": "Die Recherche plant {count} Teilfragen: etwa {hours} Stunden, {calls} Aufrufe, {sources} Quellen und {rounds} Suchrunden; das passt in deine Limits."
@@ -2356,6 +2372,14 @@
  "job.stop_after.set": "Hält nach dieser Folge an",
  "job.stop_after.cancel": "Doch weiterschreiben",
  "job.stop_after.done": "nach dieser Folge angehalten, als Nächstes: {episode}",
+ "job.ahead": "Folge {number} {state}",
+ "job.ahead.preparing": "wird vorbereitet",
+ "job.ahead.prepared": "ist vorbereitet",
+ "job.ahead.writing": "wird geschrieben",
+ "job.ahead.written": "ist geschrieben, wartet auf die Prüfung",
+ "job.ahead.reviewing": "wird geprüft",
+ "job.beside": "nebenher: {episodes}",
+ "job.series_stopping": "Hält an, sobald der laufende Schritt fertig ist",
  "job.resume_after_audio": "Fortsetzen, sobald die Vertonung fertig ist",
  "job.resume_after_job": "Fortsetzen, sobald der laufende Auftrag fertig ist",
  "time.ago": "vor {age}",
@@ -2593,6 +2617,7 @@
  "outline.series.again": "Serie erneut prüfen",
  "outline.series.stopped": "Die Serienprüfung ist angehalten; sie kann neu starten.",
  "server.start.series_written": "Alle Folgen dieses Inhaltsverzeichnisses sind geschrieben.",
+ "server.start.extension": "Seit der abgeschlossenen Recherche sind keine Fragen dazugekommen, die sich nachtragen lassen. Nach anderen Änderungen am Auftrag die Recherche neu beginnen.",
  "server.start.outline_approval": "Zuerst das Inhaltsverzeichnis freigeben.",
  "server.start.series_incomplete": "Die Serienprüfung liest alle Folgen; zuerst {episode} schreiben.",
  "server.revisions.release": "Der angehaltene Auftrag hat sich inzwischen geändert. Bitte die Seite neu laden."

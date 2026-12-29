@@ -1,0 +1,5 @@
+This search extends a finished research by the focus questions in requirements, and by nothing else.
+answered_focus_questions are already researched and answered from the sources in library, which all
+stay available: do not search for them again, and return no question that only restates one of them.
+Every question and every new candidate serves a requirement. A source in library that also bears on
+a requirement needs no entry of its own.

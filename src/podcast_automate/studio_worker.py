@@ -29,7 +29,9 @@ from .research import reserve_call, run_research, latest_research_run, settle_ca
 from .run_budget import run_text_generation
 from .runner import manifest_path, run_observer
 from .script_artifacts import late_input
-from .scripting import approve_outline, next_episode, outline_hash, run_script, run_series_review
+from .scripting import (approve_outline, next_episode, outline_episodes, outline_hash, run_script,
+                        run_series_review)
+from .series_chain import SeriesChain, keeps, recorded_runs
 from .teaching_research import gaps_in
 from .elevenlabs_speech import ElevenLabsSpeech
 from .google_speech import GoogleSpeech
@@ -227,7 +229,7 @@ def perform(root, request, sample_progress=None):
                     "conversation": conversation[-16:], "user_message": request["message"]}, ensure_ascii=False))
             try:
                 proposal, _ = adapter.structured(prompt, BriefProposal, work / f"call_{number:03d}",
-                                                  prompt_version="studio_brief.v8-ui-language", search=False)
+                                                  prompt_version="studio_brief.v9-added-questions", search=False)
             finally:
                 settle_call(work, number, work / f"call_{number:03d}")
             # Text model, audio and execution are the settings page's for every project (studio_settings, 2026-10-03):
@@ -258,6 +260,9 @@ def perform(root, request, sample_progress=None):
         # Studio runs always stop for the plan projection; the approval comes from the research page.
         # The earlier research's stored sources as a starting library, when the page asked for it.
         seed = {"seed_corpus": latest_research_run(root)} if request.get("seed_corpus") else {}
+        if request.get("extend"):
+            # Only the focus questions added since that finished run, beside its answers (research_extension).
+            seed = {"extend": request["extend"]}
         run = run_research(root, **research_choice, plan_review="required", **search, **seed)
     elif action == "plan":
         run = run_script(root, plan_only=True, probe_key=probe_key(root, request), **search, **kwargs)
@@ -327,16 +332,15 @@ def perform(root, request, sample_progress=None):
                                    status="blocked")
                 run = run_script(root, episode=episode, outline_run=run_id, probe_key=probe_key(root, request),
                                  **search, **kwargs)
+            elif request.get("series") and not plan_only:
+                # An episode run of "episodes" that stopped: its resume goes on with the remaining episodes as the
+                # stopped job would have (Studio.series_outline names the outline), at the length it was given.
+                return write_in_order(root, request["series"],
+                                      {**request, "minutes": late_input(path.parent, "episode_minutes")}, search,
+                                      kwargs, chain=True, resumed=run_id)
             else:
                 run = run_script(root, resume=True, run_id=run_id, plan_only=plan_only,
                                  api_key=text_key(root, request, run_id), probe_key=probe_key(root, request, run_id))
-                if request.get("series") and run.status == "completed":
-                    # An episode run of "episodes" that stopped: its resume goes on with the remaining episodes as the
-                    # stopped job would have (Studio.series_outline names the outline), at the length it was given.
-                    express_published(root, run, request.get("api_key"))
-                    minutes = late_input(path.parent, "episode_minutes")
-                    return write_in_order(root, request["series"], {**request, "minutes": minutes}, search, kwargs,
-                                          chain=True, run=run)
         elif manifest["kind"] == "research":
             # Also for the scheduler's automatic resume after a quota reset: the gate is never bypassed.
             run = run_research(root, resume=True, run_id=run_id, plan_review="required",
@@ -354,25 +358,21 @@ def perform(root, request, sample_progress=None):
     return {"run": run.model_dump(mode="json")}
 
 
-def write_in_order(root, outline, request, search, kwargs, *, chain, episode=None, run=None) -> dict:
+def write_in_order(root, outline, request, search, kwargs, *, chain, episode=None, resumed=None) -> dict:
     """Write the outline's episodes one run each (D-184): ``episode`` or the next unwritten one, with ``chain`` every
-    remaining one after it, stopping where one stops. ``run`` is an episode run of the outline already finished, as a
-    resumed one is; the chain goes on after it. The request's ``minutes`` give every episode it writes that length
-    instead of the outline's (D-192). Once all are written, the series review reads them together. Asked to stop after
-    the current episode (D-207), the chain ends once that one is published and read for its tags."""
-    stopped = False
-    while run is None or (chain and run.status == "completed"):
-        if run is not None and stop_after_asked(root, outline=outline):
+    remaining one, overlapping, stopping where one stops (write_series, D-293); ``resumed`` is the run of the series
+    the user resumes. The request's ``minutes`` give every episode it writes that length instead of the outline's
+    (D-192). Once all are written, the series review reads them together. Asked to stop after the current episode
+    (D-207), the chain ends once that one is published and read for its tags."""
+    run, stopped = None, False
+    if chain:
+        run, stopped = write_series(root, outline, request, search, kwargs, resumed)
+        if stopped:
             (root / STOP_AFTER).unlink(missing_ok=True)
-            stopped = True
-            break
-        episode = episode or next_episode(root, outline)
-        if episode is None:
-            break
+    elif episode := episode or next_episode(root, outline):
         run = run_script(root, episode=episode, outline_run=outline, probe_key=probe_key(root, request),
                          minutes=request.get("minutes"), **search, **kwargs)
         express_published(root, run, request.get("api_key"))
-        episode = None
     if run is None:
         raise AppError("Alle Folgen dieses Inhaltsverzeichnisses sind geschrieben.", code="series_written",
                        status="blocked")
@@ -383,6 +383,47 @@ def write_in_order(root, outline, request, search, kwargs, *, chain, episode=Non
     if run.status == "completed" and next_episode(root, outline) is None:
         result["series_review"] = series_review_after(root, outline, kwargs)
     return result
+
+
+def write_series(root, outline, request, search, kwargs, resumed=None):
+    """Every episode of the outline not written yet (series_chain.SeriesChain). A run an earlier job of the series began
+    ahead goes on; an episode whose run stopped with an error of its own is resumed with the series, and starts over
+    when the series is started anew. Returns what SeriesChain.run returns."""
+    minutes, again, run = request.get("minutes"), None, None
+    known = recorded_runs(root, outline)
+
+    def resume(run_id, **place):
+        return run_script(root, resume=True, run_id=run_id, api_key=text_key(root, request, run_id),
+                          probe_key=probe_key(root, request, run_id), **place)
+
+    def unwritten():
+        return [row["episode_id"] for row in outline_episodes(root, outline) if row["run_id"] is None]
+    if resumed:
+        again = read_json(manifest_path(root, resumed).parent / "script_request.json", {}).get("episode")
+        if again in unwritten():
+            known[again] = resumed
+        else:
+            # It ended while it published its episode: that is finished first, then the rest follows.
+            run = resume(resumed)
+            express_published(root, run, request.get("api_key"))
+            asked = run.status == "completed" and stop_after_asked(root, outline=outline)
+            if run.status != "completed" or asked:
+                return run, asked
+            again = None
+    choice = None if resumed else text_generation_settings(
+        load_project(root), **{key: value for key, value in kwargs.items() if key != "api_key"}, **search)
+
+    def write(episode, run_id, place):
+        if run_id is not None:
+            return resume(run_id, place=place)
+        return run_script(root, episode=episode, outline_run=outline, probe_key=probe_key(root, request),
+                          minutes=minutes, place=place, **search, **kwargs)
+    chain = SeriesChain(root, outline, unwritten(), write=write, known=known, resumed=again,
+                        finished=lambda done: express_published(root, done, request.get("api_key")),
+                        stop_asked=lambda: stop_after_asked(root, outline=outline),
+                        reusable=keeps(root, minutes=minutes, choice=choice, renew_stopped=not resumed))
+    last, stopped = chain.run()
+    return last or run, stopped
 
 
 def series_review_after(root, outline, kwargs) -> dict:

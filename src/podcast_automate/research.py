@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .prompts import fragment, instructions
 from . import PIPELINE_IDENTITY
-from . import attachments
+from . import attachments, research_extension
 from .call_folders import numbered
 from .codex import CodexAdapter  # noqa: F401  (tests patch podcast_automate.research.CodexAdapter.structured)
 from .errors import AppError
@@ -27,18 +27,21 @@ from .models import RunManifest, StageRecord
 from .cost_estimate import SESSION_USD, fallback_usd, is_session, session_usd, spent_usd
 from .provider_pool import (AdapterPool, api_selection, check_adapter_versions, read_billing, subscription_selection,
                             text_generation_settings, with_web_search)
-from .research_models import ResearchDiscovery, ResearchDossier, SourceCandidate, SourceDocument, SourceIndex
+from .research_models import (MAX_SEARCH_QUESTIONS, ResearchDiscovery, ResearchDossier, SourceCandidate,
+                              SourceDocument, SourceIndex)
 from .research_dates import run_date
 from .research_reader import source_facts
 from .runner import execute_stages, manifest_path, outputs_valid, run_observer
 from .research_gap_probe import suffix as probe_suffix
 from .research_quality import load_complete_research, requirements_for
+from .question_sources import source_identity
 from .question_research import run_question_research
 from .research_advisor import advisor_selection
 from .project_versions import imported_library
 from .research_ledger import read_value
 from .research_evidence import verbatim
-from .sources import EXTRACTION_VERSION, canonical_url, clean, import_failure, import_source, library_view, load_library
+from .sources import (EXTRACTION_VERSION, canonical_url, clean, document_id, import_failure, import_source, library_view,
+                      load_library)
 from .storage import (atomic_text, bound_brief, digest, file_hash, file_lock, inside, load_project, project_hash, project_lock,
                       read_text, read_optional_json, read_yaml, write_json, write_yaml)
 from .text_settings import validate_model, validate_reasoning
@@ -488,12 +491,12 @@ PLAN_REVIEW_MODES = {None, "required", "auto"}
 DISCOVERY_VERSION = "research_discovery.v6-archives"
 
 
-def saved_discovery(work, topic):
+def saved_discovery(work, topic, version=DISCOVERY_VERSION):
     """A first search this run already paid for and a later check stopped: adopted on resume instead of searching
     the web again, as long as it answered the same prompt generation and keeps the topic (Asimov, 2026-09-30)."""
     for folder in reversed(numbered((work / "calls").glob("call_*"))):
         metadata = read_optional_json(folder / "metadata.json", {}) or {}
-        if metadata.get("prompt_version") != DISCOVERY_VERSION:
+        if metadata.get("prompt_version") != version:
             continue
         try:
             found = ResearchDiscovery.model_validate_json((folder / "response.json").read_text(encoding="utf-8"))
@@ -554,7 +557,7 @@ def text_pools(config, selection, api_key=None, perplexity_key=None):
 def run_research(root: Path, *, resume=False, run_id: str | None = None,
                  reuse_sources: str | None = None, model=None, reasoning_effort=None, backend=None,
                  plan_review: str | None = None, api_key=None, seed_corpus: str | None = None,
-                 web_search: str | None = None, perplexity_key=None) -> RunManifest:
+                 web_search: str | None = None, perplexity_key=None, extend: str | None = None) -> RunManifest:
     # ``api_key`` is the key of a billed text provider (OpenRouter, or Claude on the Anthropic key). ``web_search``
     # "perplexity" binds a new run to the Perplexity search (D-151); a resume keeps what the run started with.
     """Run or resume the research lane.
@@ -564,6 +567,9 @@ def run_research(root: Path, *, resume=False, run_id: str | None = None,
     ``"auto"`` (``pla research --approve-plan``) records an automatic approval and is remembered in
     ``research_request.json`` for the run's resumes, ``None`` leaves the decision to the caller and
     proceeds after scoping.
+
+    ``extend`` names a finished research run of this project whose verified answers and sources a new run takes over;
+    only the focus questions added to the brief since are researched (research_extension, D-292).
     """
     if plan_review not in PLAN_REVIEW_MODES:
         raise AppError("Die Planfreigabe kennt nur required, auto oder keine Angabe.", code="invalid_request", status="blocked")
@@ -638,6 +644,17 @@ def run_research(root: Path, *, resume=False, run_id: str | None = None,
         if seed_corpus:
             # Only when used, so the inputs of every other run hash as before.
             inputs["seed_corpus"] = seed_corpus
+        if resume:
+            if extend:
+                raise AppError("Ein Nachtrag beginnt einen neuen Lauf; ein Fortsetzen kennt seinen schon.", code="invalid_run")
+            extends = (read_optional_json(manifest_path(root, run_id).parent / "research_request.json", {}) or {}).get("extends")
+        else:
+            if extend and (seed_corpus or reuse_sources):
+                raise AppError("Ein Nachtrag übernimmt die Quellen seines Laufs schon; eine Startbibliothek oder "
+                               "Quellenübernahme gibt es dabei nicht.", code="invalid_run")
+            extends = research_extension.extension_of(root, config, extend) if extend else None
+        if extends:
+            inputs["extends"] = extends
         input_hash = digest(inputs)
         if resume:
             path = manifest_path(root, run_id)
@@ -660,6 +677,7 @@ def run_research(root: Path, *, resume=False, run_id: str | None = None,
                        "requirements": requirements_for(config), "quality_policy": "research_quality.v1",
                        "plan_review": plan_review, "execution": selected_execution(root).model_dump(),
                        **({"seed_corpus": seed_corpus} if seed_corpus else {}),
+                       **({"extends": extends} if extends else {}),
                        **({"codex_model": config.runtime.codex_model} if selection is None else {}),
                        "extraction_version": EXTRACTION_VERSION})
         work = path.parent
@@ -670,7 +688,8 @@ def run_research(root: Path, *, resume=False, run_id: str | None = None,
         # Runs started before the field existed answered one task at a time and keep doing so.
         execution = ExecutionChoice.model_validate(request.get("execution") or {})
         # The earlier run's stored sources: offered to the discovery, copied instead of downloaded when chosen.
-        library = load_library(root, seed_corpus)
+        # An extension holds the sources of the run it extends already; its search only sees them by name.
+        library = load_library(root, extends["run_id"] if extends else seed_corpus)
         if reuse_sources:
             if resume:
                 raise AppError("Quellenübernahme nur für einen neuen Lauf verwenden.", code="invalid_run")
@@ -818,18 +837,26 @@ def run_research(root: Path, *, resume=False, run_id: str | None = None,
             brief["research_date"] = run_date(work)
             if library:
                 brief["library"] = library_view(library, root=root)
-            # Three per focus question: explain and evaluate tasks both need sources, and the library offers more.
-            maximum = min(config.research_limits.sources, max(12, len(config.focus_questions) * 3))
             brief["attachments"] = attachments.context(root)
             brief["requirements"] = requirements_for(config)
+            if extends:
+                brief = research_extension.search_brief(brief, config, extends)
+            # Three per focus question: explain and evaluate tasks both need sources, and the library offers more.
+            maximum = min(config.research_limits.sources, max(12, len(brief["focus_questions"]) * 3))
             prompt = (
                 instructions("research_discovery", maximum=maximum) + " " + TERMINOLOGY + fragment("open_archives") +
-                attachments.MATERIAL_RULES +
-                instructions("research_discovery_attachments") + "\n" + json.dumps(brief, ensure_ascii=False))
-            saved = saved_discovery(work, config.topic)
-            discovery, metadata = saved or invoke(prompt, ResearchDiscovery, DISCOVERY_VERSION, search=True)
-            if discovery.topic != config.topic:
-                raise AppError("Suchantwort verletzt Thema oder Quellenlimit.", code="invalid_model_output")
+                attachments.MATERIAL_RULES + instructions("research_discovery_attachments") +
+                (" " + instructions("research_discovery_extension") if extends else "") + "\n" +
+                json.dumps(brief, ensure_ascii=False))
+            version = DISCOVERY_VERSION + ("-extend" if extends else "")
+            saved = saved_discovery(work, config.topic, version)
+            discovery, metadata = saved or invoke(prompt, ResearchDiscovery, version, search=True)
+            if discovery.topic != config.topic or len(discovery.questions) > MAX_SEARCH_QUESTIONS:
+                raise AppError("Suchantwort verletzt Thema, Fragen- oder Quellenlimit.", code="invalid_model_output")
+            if extends:
+                # A stored source the search names all the same is there already and takes no new one's place.
+                discovery = discovery.model_copy(update={"candidates": [
+                    c for c in discovery.candidates if source_identity(c.url) not in library]})
             if len(discovery.candidates) > maximum:
                 # A few candidates over the limit cost the whole paid search before (Asimov, 2026-09-30: 27 of 26).
                 # The first ones stay; the rest are named, and the searches of the single questions can still find them.
@@ -837,10 +864,16 @@ def run_research(root: Path, *, resume=False, run_id: str | None = None,
                 discovery = discovery.model_copy(update={"candidates": discovery.candidates[:maximum], "limitations": [
                     *discovery.limitations, "Über dem Quellenlimit der ersten Suche, nicht eingelesen: "
                     + "; ".join(c.title for c in dropped)]})
+            if extends:
+                # What this search found by itself, which the retrieval reads; the run's discovery holds both.
+                write_json(work / "added_discovery.json", discovery.model_dump(mode="json"))
+                discovery = research_extension.merged_discovery(ResearchDiscovery.model_validate(
+                    research_extension.extended_state(root, extends)["discovery"]), discovery)
             write_json(work / "discovery.json", discovery.model_dump(mode="json"))
             write_json(work / "discovery_metadata.json", metadata)
             evidence_files = list((work / "calls").glob("call_*/search_events.json"))
-            return [work / "discovery.json", work / "discovery_metadata.json", *evidence_files]
+            return [work / "discovery.json", work / "discovery_metadata.json", *evidence_files,
+                    *([work / "added_discovery.json"] if extends else [])]
 
         def retrieval_stage():
             progress("Gefundene Originaltexte werden eingelesen")
@@ -851,8 +884,17 @@ def run_research(root: Path, *, resume=False, run_id: str | None = None,
                                            primary_source=False, source_type="idea"), p) for p in local_files]
             candidates += [(SourceCandidate(url=url, title=url, authors=[], published_date="",
                                              rationale="Explicit seed URL in project.yaml", primary_source=False), None) for url in config.seed_urls]
-            candidates += [(candidate, None) for candidate in discovery.candidates]
+            # An extension reads what its own search found, never what the finished run's searches named and left out.
+            found = json.loads((work / "added_discovery.json").read_text(encoding="utf-8"))["candidates"] if extends else None
+            candidates += [(candidate, None) for candidate in (
+                discovery.candidates if found is None else map(SourceCandidate.model_validate, found))]
             sources, failures, outputs, seen, hashes = [], [], [], set(), set()
+            if extends:
+                # Everything the finished run read stays, under its ids; what it tried is not asked for again.
+                carried, outputs = research_extension.carry_sources(root, extends, manifest.run_id)
+                sources, failures = list(carried.sources), list(carried.failures)
+                seen, hashes = research_extension.tried_addresses(root, extends, carried), {s.text_hash for s in sources}
+            stored = {source.id for source in sources}
             cache_dir = work / "retrieval_cache"
             attempted = 0
             for candidate, local in candidates:
@@ -862,7 +904,7 @@ def run_research(root: Path, *, resume=False, run_id: str | None = None,
                 except (AppError, ValueError) as exc:
                     failures.append(import_failure(address, exc))
                     continue
-                if identity in seen:
+                if identity in seen or document_id(identity) in stored:
                     continue
                 seen.add(identity)
                 if attempted >= limits().sources:

@@ -278,6 +278,29 @@ class ElevenLabsEpisodeTests(unittest.TestCase):
         self.assertEqual(len(check_elevenlabs_rows(self.root, script, tts, AudioChoice.model_validate(self.choice),
                                                    "de-DE")), calls)
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg not installed")
+    def test_the_start_of_the_next_passage_at_a_takes_end_never_reaches_the_episode(self):
+        """2026-12-29: ElevenLabs reads the next passage's beginning as context and sometimes starts on it."""
+        def answer(request, *args, **kwargs):
+            response = dialogue_answer(request)
+            data = json.loads(response.read())
+            sound = base64.b64decode(data["audio_base64"])
+            data["audio_base64"] = base64.b64encode(sound + b"\0" * (2 * 9600) + pcm(0.04)).decode()
+            again = io.BytesIO(json.dumps(data).encode())
+            again.headers, again.status = response.headers, response.status
+            return again
+        with patch("podcast_automate.elevenlabs_speech.build_opener") as build:
+            build.return_value.open.side_effect = answer
+            run = run_episode_audio(self.root, episode="ep_001", approve_audio=True, audio_choice=self.choice,
+                                    elevenlabs_key=KEY)
+        self.assertEqual(run.status, "completed")
+        folder = self.root / "exports/ep_001" / run.run_id
+        rows = json.loads((folder / "timeline.json").read_text(encoding="utf-8"))["segments"]
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertAlmostEqual(row["stray_end_ms"], 80, delta=25)
+        self.assertEqual(json.loads((folder / "audio_report.json").read_text(encoding="utf-8"))["stray_ends_cut"], len(rows))
+
     def test_a_passage_too_long_for_one_request_stops_the_recording_before_any_request(self):
         """2026-11-14: a passage over ElevenLabs' 2,000 characters was refused only when its turn came, after the
         passages before it were paid for, and every resume stopped there again. It is checked before anything is

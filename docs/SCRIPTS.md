@@ -2,7 +2,7 @@
 title: Scripts
 doc_type: business-logic
 status: current
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-29
 covers:
   - src/podcast_automate/scripting.py
   - src/podcast_automate/script_pipeline.py
@@ -265,22 +265,51 @@ once, and an episode knew the others only by their titles and questions.
   run whose `series_plan.json` is byte-identical to the outline's, as every run from that outline and every revision
   copies it. An episode published from another outline counts as not written. `scripting.next_episode` is the first
   one not written.
-- **The next one, or all remaining ones.** The Studio writes the next episode, or every remaining one one after the
-  other, never in parallel, stopping where one stops; with every episode written it refuses with `series_written`.
+- **The next one, or all remaining ones.** The Studio writes the next episode, or every remaining one in order and
+  with overlap ([Overlapping episodes](#overlapping-episodes)), stopping where one stops; with every episode written it
+  refuses with `series_written`.
   "Resume" („Fortsetzen“) on the outline's own run, once approved, writes its next episode in the same way. A resume of an
   episode that stopped while every remaining one was being written, by hand, after a quota wait or by an allowance,
   finishes it and then goes on with the remaining ones, as long as the outline is the current one and still approved
   (`Studio.series_outline`); until 2026-11-04 it finished that episode alone. The batch may be given one length for
   every episode it writes (`minutes`, D-192); a resumed episode carries the series on at the length bound in its
   inputs. The buttons and the queue the batch can wait in: [Writing the episodes](STUDIO.md#writing-the-episodes).
-- **Each episode reads the earlier ones.** The session of each episode gets the published text of every episode
-  before it in the plan's order ([What the session gets](#what-the-session-gets)).
+- **Each episode reads the earlier ones.** The session of each episode gets the text of every episode before it in the
+  plan's order: as published, or the accepted draft of one whose review is not over
+  ([What the session gets](#what-the-session-gets)).
 - **Then the series review.** Once the outline's last episode is published, the series review reads all of them
   together and offers its points per episode as revisions ([Over an outline's published
   episodes](#over-an-outlines-published-episodes)).
 
 On the command line the same order is `pla script <project> --episode <ep> --from-outline <run_id>`, episode by
-episode; the outline must have been approved in the Studio.
+episode and without overlap; the outline must have been approved in the Studio.
+
+### Overlapping episodes
+
+The Studio's job for the remaining episodes has up to three runs open at once (`series_chain.py`,
+`series_chain.MAX_OPEN`; why: D-293): while one episode is reviewed, the next is written and the one after it gets its
+story material. Every episode keeps a run of its own with every stage, and no check is left out. Until 24 December 2026
+an episode began when the one before it was published.
+
+- **When a run may go on** (`SeriesChain.may_start`, asked by `runner.execute_stages` before each stage): material
+  needs nothing of the other episodes; a session starts once every earlier episode has its accepted draft; review and
+  publishing wait until every earlier episode is published. So episodes appear in order, and never two sessions of one
+  series run at once.
+- **What the draft of an earlier episode still changes.** Its review may change turns the next session has already
+  read. The run keeps each draft its session read (`story/<episode_id>.commands/earlier_drafts.json`), and the script
+  review of the later episode gets every turn changed since, as read and as published (`earlier_changes`,
+  `prompts/script_review_earlier.txt`, version suffix `+earlier`): what rests only on the old wording is a `grounding`
+  issue, which the usual repair settles. When nothing changed, the review's prompt is the one it was. Its saved verdict
+  is bound to these changes: an earlier episode revised in between is checked against again.
+- **When the earlier draft is replaced.** Once more than half of its turns are other ones (`story_agent.REPLACED_SHARE`;
+  measured reviews changed 10 to 33 of about 200), it is another text: the series writes the later episode anew, and a
+  run resumed by itself stops with `earlier_draft_unsettled`, as it does while the earlier episode is unpublished.
+- **When one stops**, or the series is asked to end after an episode, or a wait for the quota begins, the runs ahead
+  finish the stage they are in and begin no other. `studio/series_runs.json` names them, and the next job of the series
+  goes on with them. One is begun anew when the brief changed, its length is another one or, for a series started again
+  instead of resumed, its text choice is another one or an error of its own stopped it.
+- **One lock, one pointer.** The runs share the project lock, held for the whole series, and `runs/latest.json` names
+  the first one not published, which "Resume" goes on with.
 
 ## Story agent
 
@@ -308,16 +337,22 @@ drafts 14 % longer without making them better.
   source sections they cite, the checked orientation sheet ([Teaching stage](TEACHING.md#teaching-stage)), and the core
   findings no story item tells. Until 2026-11-01 only the review knew the research limits, the single-group findings
   and the series goal.
-- **`earlier/`**, the published text of every episode before this one in the plan's order that `episodes/` holds,
+- **`earlier/`**, the text of every episode before this one in the plan's order, as `episodes/` holds it published or,
+  in an overlapping series, as its accepted draft ([Overlapping episodes](#overlapping-episodes)),
   one Markdown file each, with its chapters and turns and each turn's speaker (`story_agent.earlier_episodes`), listed
   in `material.json` under `earlier_episodes` (why: D-184). The task asks the agent to read the episode just before in
   full and to search the others for every person, term, story and study it means to use: what an earlier episode
   explained is referred back to, not explained again; a difference is said as a correction, never a silent
-  contradiction; opening story, perspective and closing image differ from theirs. An episode the series context lists
+  contradiction; opening story, perspective, closing image and what prepares the turn differ from theirs, and
+  a device that carried one of them counts as used up (why: D-298). An episode the series context lists
   before this one that `earlier/` lacks is not written yet: only its question may be used.
 - **`TASK.md`**, the agent's instructions (`data/story_agent_task.md`), written for the listeners the brief's audience
   describes (until D-190 for "curious adults"): find the turn the material holds, choose a perspective, plan, write,
-  check every fact, run the checks and the critiques. A project with a third host appends
+  check every fact, run the checks and the critiques. What prepares the turn comes from the story first (a deadline, an
+  open question about a person, a danger the listener sees earlier, a plan put to the test, two explanations, something
+  that does not fit) and from the hosts second (a question, an objection, an experience, an expectation). The hosts
+  never bet or keep a score; until 2026-12-29 the task asked for an early bet or claim of host_b's in every episode
+  (why: D-298). A project with a third host appends
   its cast ([Three hosts](#three-hosts)); a revision appends its own steps ([Revising a script](#revising-a-script)).
 - **Four command scripts**, the only commands the session may run besides the file tools (Read, Write, Edit, Glob,
   Grep; [Local files](SECURITY.md#local-files)). They and their `context.json` lie beside the agent's folder, in
@@ -347,7 +382,7 @@ The folder's `.ignore` lifts the project's own `.gitignore` for the session, whi
 Glob: until 23 December 2026 a search in `earlier/` found nothing.
 
 A session's draft stands on resume while its material and task are unchanged (`story_agent.SESSION_VERSION`
-`story_agent.v7-scoped`; a draft accepted under `v5` or `v6`, or a session cut off under them, still counts when its
+`story_agent.v8-devices`; a draft accepted under `v5` to `v7`, or a session cut off under them, still counts when its
 folder holds the same material: `story_agent.same_task`); a repeated session moves the earlier one's files
 to `attempts/NN/`. A repeated session on the same material starts from the cut session's `plan.md`, `draft.json`,
 `outline.json`, `sources_used.json` and `best_draft.json`, so a session cut by a limit does not pay for its work twice
@@ -522,7 +557,9 @@ and the dialogue. It reads the draft as the agent wrote it, with the corpus sect
 the episode's passages (`ScriptRun.review_sources`), and is told that a segment may cite them
 (`prompts/script_review_corpus.txt`, version suffix `+corpus`): such a statement is grounded when a cited section
 holds it, and its receipt is `preserved` or `drift` against those sections, never `no_research_claim`
-(`script_evidence.receipt_defects`). Each receipt quotes its segment verbatim; only the case of the quote's first
+(`script_evidence.receipt_defects`). The same text tells it that the agent read the published earlier episodes while
+the review has only their summaries, so a callback it cannot check is no point at all; one that contradicts its
+material still is, and what a callback states about the world still needs its evidence (D-295). Each receipt quotes its segment verbatim; only the case of the quote's first
 letter may differ, since a reviewer quoting from mid-sentence capitalizes the word it starts with (`script_evidence.quoted`;
 why: D-208). It also gets the measured `dialogue_shape` and the listenability rules
 ([Listenability](TEACHING.md#listenability)).
@@ -607,9 +644,10 @@ The review compares each segment that cites findings with the cited source secti
 
 ### Saved verdicts
 
-Today's version is `script_review.v18-source-limit` (`script_checks.SCRIPT_REVIEW_VERSION`; D-228) with the corpus
-rule (`+corpus`). A saved verdict stands on resume only when it was given with exactly this version and rule
-(`script_pipeline.saved_verdict_stands`), or as a passing verdict of `script_review.v17-scene-order`
+Today's version is `script_review.v19-callbacks` (`script_checks.SCRIPT_REVIEW_VERSION`; D-228, D-295) with the corpus
+rule (`+corpus`). A verdict given for other changes of the earlier episodes than today's
+([Overlapping episodes](#overlapping-episodes)) does not stand. A saved verdict stands on resume only when it was given with exactly this version and rule
+(`script_pipeline.saved_verdict_stands`), or as a passing verdict of `script_review.v17-scene-order` or `v18-source-limit`
 (`script_checks.RELAXED_REVIEW_VERSIONS`), with today's `teaching.EDITORIAL_REVIEW_VERSION` and, for a dossier with an
 evidence version, today's `evidence_models.EVIDENCE_VERSION`; otherwise the saved draft is reviewed again, and its
 latest text and spent repairs stay, and its `passed` mark is cleared whenever the saved verdict no longer stands. The
@@ -653,11 +691,12 @@ Rules for the verdict:
 - No script correction can fix a source limit, so it does not block but is an advisory (`criterion`, `reason`,
   `episode_ids`, `basis: source_limit`) under `report.advisories` in `runs/<run_id>/series_review.json` and
   `series_review.advisories` in `reports/script_quality.yaml`.
-- Non-blocking repetitions are stored as `warnings`.
+- Non-blocking repetitions are stored as `warnings`, and so is a device of the telling most episodes share, such as
+  the hosts' bets (why: D-298).
 - Inside a run, every other substantial objection blocks providing the series, and with it its new audio approval.
 - The report version stays `series_review.v1` (`series_review.SERIES_REVIEW_VERSION`), so saved verdicts and the
   audio approvals bound to them stay valid; new calls carry the prompt tag `series_review.SERIES_REVIEW_PROMPT`,
-  currently `series_review.v4-core`.
+  currently `series_review.v6-devices`.
 
 ### Saved verdicts of the series review
 
@@ -743,8 +782,11 @@ outline's last episode is published, or on request ([Writing the episodes](STUDI
 - For a partial job, the report names the missing episodes and claims no overall review; separately generated
   episodes are merged into a reviewed collection only by the review over an outline's published episodes. A
   one-episode series can be reviewed fully.
-- The call counts against the normal production budget and uses the selected text model. Texts are passed in full,
-  without silent truncation; for large series a provider's context limit can block the review.
+- The call counts against the normal production budget and uses the selected text model. It gets every spoken turn in
+  full, without silent truncation, with its id, its speaker and the planned findings it develops; chapter and scene ids,
+  pauses and corpus sections stay out (`series_review.spoken_turns`, D-294). A 21-episode series of 158,000 words takes
+  about 1.46 of the 1.5 million characters a model with a 1,000,000-token window gets; a longer one still stops with
+  `prompt_too_large`.
 - Older runs already started keep their original inputs and approvals and are not marked series-reviewed on resume.
 
 ### Standalone `pla series-review`
@@ -801,6 +843,12 @@ A revision is a story agent session given the published episode and the feedback
   agent's floor of 95 %, `check.py`, the run's script checks, the recording's check and the published
   `episode_plan.yaml` read it; the approved outline stays unchanged and still shows its planned minutes. A revision
   from the series review's points keeps the plan's length.
+- **An episode shorter than its plan allows.** A published text can lie under the floor of its planned length at the
+  new run's words a minute: its review trimmed it, or the voice engine was measured faster since. A revision without
+  a length of its own is then held to 95 % of the published words instead (`scripting.published_floor`, bound in the
+  run's inputs as the revision's `minimum_words`; why: D-296); the agent's check, the run's script checks and the
+  recording's check read that floor. The target stays the plan's, so a revision may still bring the episode to its
+  planned length.
 - An episode the writing prompt wrote can be revised the same way, from the outline's scenes.
 - The revised script must pass the structure checks and the script review again; then the new text, with its own
   hash, waits again for the reading review before audio, which no review replaces.

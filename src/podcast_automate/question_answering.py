@@ -14,7 +14,7 @@ from .errors import AppError
 from .evidence_models import EVIDENCE_VERSION
 from .prompts import instructions
 from .question_dependencies import prerequisite_answers, prerequisite_gaps
-from .question_sources import attempt_folder, reserve_source, restore_attempts, source_identity
+from .question_sources import attempt_folder, reserve_source, source_identity
 from .research_evidence import (EVIDENCE_INSTRUCTIONS, blocks, evidence_profile, collapse_assessments, collapse_support, verbatim,
                                 evidence_summary, scope_assessments, settle_receipts, support_errors)
 from .research_gap_probe import settle
@@ -734,9 +734,7 @@ class TaskResearchMixin:
         budget = json.loads(read_text(budget_path)) if budget_path.exists() else {}
         if budget.get("search_rounds", 0) >= self.limits().search_rounds:
             return False
-        if self.attempts is None:
-            self.attempts = restore_attempts(self.folder, self.index)
-        return len(self.attempts) < self.limits().sources
+        return self.sources_used() < self.limits().sources
 
     def allowed_actions(self, row):
         if row.get("revise_only"):
@@ -793,10 +791,8 @@ class TaskResearchMixin:
     def web_search(self, spec, row, queries):
         budget_path = self.work / "budget.json"
         budget = json.loads(read_text(budget_path)) if budget_path.exists() else {}
-        if self.attempts is None:
-            self.attempts = restore_attempts(self.folder, self.index)
         source_limit = self.limits().sources
-        remaining = source_limit - len(self.attempts)
+        remaining = source_limit - self.sources_used()
         folder = search_folder(self.task_folder(spec, row) / f"step_{row['step']:03d}", queries)
         receipt = folder / "downloads.json"
         request_path = folder / "search_request.json"
@@ -889,7 +885,8 @@ class TaskResearchMixin:
                     if self.fetching.get(address, loaded) is not loaded:
                         awaited[address] = self.fetching[address]
                         continue
-                    if not reserve_source(self.folder, receipt, result, self.attempts, address, source_limit):
+                    if not reserve_source(self.folder, receipt, result, self.attempts, address,
+                                          source_limit + self.inherited):
                         continue
                     self.fetching[address] = loaded
                     own_addresses.append(address)

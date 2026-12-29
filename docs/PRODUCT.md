@@ -2,7 +2,7 @@
 title: Product
 doc_type: product
 status: current
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-25
 covers:
   - src/podcast_automate/text_settings.py
   - src/podcast_automate/speech.py
@@ -73,8 +73,9 @@ steps once with small limits ([Trial project](BUSINESS_LOGIC.md#trial-project)).
    criteria, independent answer review and an overall review up to an evidenced dossier ([Research](RESEARCH.md#pipeline)).
 3. **Table of contents** („Inhaltsverzeichnis“): a source-bound series plan that you read and approve explicitly
    ([Series plan](SCRIPTS.md#series-plan), [Human approvals](BUSINESS_LOGIC.md#human-approvals)).
-4. **Drafting** („Ausarbeitung“): the episodes in order, one at a time: the story material of its sources, a story
-   agent that plans, writes and checks the episode knowing the episodes before it, and a review against the sources;
+4. **Drafting** („Ausarbeitung“): the episodes in order: the story material of its sources, a story
+   agent that plans, writes and checks the episode knowing the episodes before it, and a review against the sources
+   (while one episode is reviewed, the next is already written);
    missing foundations are researched again automatically, and a series review reads the finished series
    ([Story agent](SCRIPTS.md#story-agent), [Writing a series in order](SCRIPTS.md#writing-a-series-in-order)).
 5. **Read scripts** („Skripte lesen“): you check every episode as text before any audio is made
@@ -203,7 +204,7 @@ messages of the pipeline modules that `pla status`, `pla quota` and `pla approve
 | `pla new-version <project>` | Start the next version of a project beside it: the same brief, attachments, provided works and choices, none of its runs; the newest completed research run's sources come along as a starting library ([New versions](STUDIO.md#new-versions)) | `--to <folder>` (default: `<topic>-v<n>-<id>` beside the old version) |
 | `pla doctor [<project>]` | Check installation, Codex and Claude login, subscription quota, Claude on the API key (`ANTHROPIC_API_KEY` set and Claude Code recent enough), whether scripts can be written (`story_writer`; without it the installation is not ready), the Perplexity search (`PERPLEXITY_API_KEY` set; informational), TTS environment and catalog age; no model call | `--skip-tts` checks without local Qwen |
 | `pla quota [<project>]` | Show the quota of both subscriptions without a model call; a project brings its own path to Codex | |
-| `pla research <project>` | Run kind `research`: live search, source import, dossier and source review up to the reviewed dossier | `--backend codex_cli\|claude_code\|claude_api\|auto` (default: the project's `text_backend`), or `openrouter` with `--web-search perplexity`, `--web-search model\|perplexity` (web search of a new run; the Perplexity key from `PERPLEXITY_API_KEY`), `--api-key` (hidden prompt for the Anthropic key of `claude_api` or the OpenRouter key, else `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY`), `--model`, `--reasoning-effort`, `--approve-plan`, `--reuse-sources RUN_ID`, `--seed-corpus RUN_ID`; [Starting and resuming](RESEARCH.md#starting-and-resuming) |
+| `pla research <project>` | Run kind `research`: live search, source import, dossier and source review up to the reviewed dossier | `--backend codex_cli\|claude_code\|claude_api\|auto` (default: the project's `text_backend`), or `openrouter` with `--web-search perplexity`, `--web-search model\|perplexity` (web search of a new run; the Perplexity key from `PERPLEXITY_API_KEY`), `--api-key` (hidden prompt for the Anthropic key of `claude_api` or the OpenRouter key, else `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY`), `--model`, `--reasoning-effort`, `--approve-plan`, `--reuse-sources RUN_ID`, `--seed-corpus RUN_ID`, `--extend RUN_ID` (research only the focus questions added since that finished run); [Starting and resuming](RESEARCH.md#starting-and-resuming) |
 | `pla script <project>` | Run kind `script`: compact knowledge model, series plan and dialogue scripts written by the story agent and reviewed, for reading | `--episode ep_001` (bring one episode forward; without it all planned scripts are written), `--from-outline RUN_ID` with `--episode` (write that episode of an approved outline without planning again), `--revise EPISODE_ID` with `--feedback` (the story agent revises the published episode), `--minutes N` with `--revise` or `--from-outline` (that episode's own length, 10 to 60 minutes; default the plan's), `--backend codex_cli\|openrouter\|claude_code\|claude_api\|auto` (default: the project's `text_backend`; the story agent always runs on Claude Code), `--model`, `--reasoning-effort`, `--api-key` (hidden prompt for the OpenRouter or Anthropic key), `--max-output-tokens`, `--jev-probe`, `--web-search model\|perplexity` (supplementary research of a new run; the Perplexity key from `PERPLEXITY_API_KEY`); [Running a script job](SCRIPTS.md#running-a-script-job) |
 | `pla series-review <project>` | Run kind `series_review`: review the scripts of a published script run as a series, without changing that run | `--run <run_id>` (default: the last published), `--backend codex_cli\|claude_code\|claude_api\|auto` (`claude_api` takes its key from `ANTHROPIC_API_KEY`), `--model`, `--reasoning-effort`; [Series review](SCRIPTS.md#series-review) |
 | `pla audio <project> --episode ep_001 --approve-audio` | Run kind `episode_audio`: record one read and approved episode with local Qwen, assemble it and export MP3, chapters, transcript and show notes. Gemini through Google or OpenRouter and ElevenLabs record only from the Studio | `--approval-note` |

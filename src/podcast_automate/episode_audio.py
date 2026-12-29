@@ -29,6 +29,7 @@ from .runner import execute_stages, manifest_path, outputs_valid
 from .script_artifacts import run_rate
 from .script_models import SeriesPlan
 from .series_review import load_series_review, require_passing_series, reviewed_scripts
+from .script_checks import revision_floor
 from .scripting import validate_script
 from .speech import (AudioChoice, ELEVENLABS_PROVIDER, PASSAGE_PROVIDERS, SPEECH_VERSION, audio_generation_record,
                      check_gemini_rows, run_gemini_tts, same_audio_generation, selected_audio)
@@ -155,7 +156,8 @@ def reviewed_episode(root, config, episode):
     # that gained a third host since refused every recording of the episodes written before (D-288).
     hosts = tuple(inputs.get("host_roles") or TWO_HOSTS)
     if not research_intact(root, inputs.get("research_run")) or script != reviewed or validate_script(
-            script, entry, roles=hosts, rate=run_rate(work)):
+            script, entry, roles=hosts, rate=run_rate(work),
+            floor_words=revision_floor(inputs.get("revision"), episode)):
         raise AppError("Skript und geprüfte Recherche passen nicht zusammen.", code="invalid_script", status="blocked")
     if THIRD_HOST in hosts and THIRD_HOST not in host_roles_of(config):
         raise AppError("Diese Folge hat drei Hosts, das Projekt nur noch zwei. Den dritten Host wieder eintragen oder die "
@@ -814,7 +816,7 @@ def run_episode_audio(root: Path, *, episode=None, approve_audio=False, approval
             # an episode now, at script_models.MAX_EPISODE_MINUTES. parts.json keeps its form, with the one part.
             whole = select_script(script, list(script.segments), title=script.title)
             outputs = assemble(whole, paths, destination, language=config.language, labels=host_labels(config),
-                               pauses=choice.pauses, progress=assembly_progress, trim_pauses=paused,
+                               pauses=choice.pauses, progress=assembly_progress, trim_pauses=paused, clean_ends=eleven,
                                units=passage_units(report) if passages else None,
                                tempo=choice.pace_for(config.language).tempo,
                                music=montage_music(root, music) if music else None, scratch=work)

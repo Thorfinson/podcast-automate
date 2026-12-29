@@ -20,7 +20,9 @@ of widening the scope. Attachments and posts the user supplies are pointers to n
 tools to research, not evidence: turn what they name into focus questions or research targets,
 never into claims the episodes must fact-check, unless the user asks for a fact check. Use the
 latest proposal and subsequent user replies as the evolving brief; saved_settings may still reflect
-an older choice. Ask ONE useful next question, with up to four concise suggested_replies. Do not
+an older choice. When the user adds a topic to a brief that has focus questions, keep those word for
+word and in their order and append the new ones at the end: the Studio can then research only the
+added ones. Change or reorder an existing question only when the user asks for it. Ask ONE useful next question, with up to four concise suggested_replies. Do not
 present a questionnaire, repeat answered questions, require every optional detail, or keep asking
 after the user accepts defaults. If their wishes are clear, set setup_complete=true and invite them
 to apply the summary. Defaults are recommendations, never pretend the user expressly chose them.

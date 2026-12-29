@@ -35,9 +35,14 @@ class SourceCandidate(LaterFields):
     LATER = {"source_type": "unknown"}
 
 
+MAX_SEARCH_QUESTIONS = 32
+
+
 class ResearchDiscovery(Contract):
     topic: NonEmpty
-    questions: list[ResearchQuestion] = Field(min_length=1, max_length=32)
+    # One search answers with at most MAX_SEARCH_QUESTIONS: the schema says so and research.discovery_stage checks it.
+    # The contract itself takes more, since a run that extends another holds both runs' questions (D-292).
+    questions: list[ResearchQuestion] = Field(min_length=1, json_schema_extra={"maxItems": MAX_SEARCH_QUESTIONS})
     candidates: list[SourceCandidate] = Field(min_length=1)
     limitations: list[str]
 

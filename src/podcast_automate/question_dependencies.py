@@ -76,6 +76,9 @@ def prerequisites_current(task, state, verification):
 
 
 PREREQUISITE_FEEDBACK = "A prerequisite changed. Revalidate this answer against the updated verified prerequisite."
+# For a prerequisite the answer never knew: a sub-question added after it was verified (research_extension.join_plan).
+JOINED_FEEDBACK = ("New verified prerequisites were added after this answer was written. Take up what they contribute to "
+                   "this question and keep what still holds; the new prerequisites are: ")
 
 
 def passing_memory(row, scoped=(), criteria=()):
