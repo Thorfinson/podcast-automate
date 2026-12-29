@@ -1,0 +1,130 @@
+{
+  "schema": "lab.3",
+  "id": "moon",
+  "language": "de-DE",
+  "question": "Warum fällt der Mond nicht herunter?",
+  "idea": "Er ist das, was nicht heruntergefallen ist.",
+  "audience": "Neugierige ohne Vorwissen in Physik.",
+  "kind": "rule",
+  "lane": "quick",
+  "home": "today",
+  "steps": [
+    {
+      "id": "anfang", "chapter": "Der Mond", "view": "today",
+      "tell": "Das ist der Mond. Eine Kugel aus Stein, fast dreieinhalbtausend Kilometer dick, einfach so über deinem Kopf. {pull}Die Erde zieht an ihm, {you}genau wie an dir. Warum fällt er dann nicht herunter? {back}Um das zu verstehen, drehen wir die Zeit zurück. Ganz weit zurück, viereinhalb Milliarden Jahre."
+    },
+    {
+      "id": "einschlag", "chapter": "Der Einschlag", "view": "young",
+      "tell": "Das hier ist die junge Erde. Sie glüht noch, und einen Mond hat sie nicht. {theia}Aber da kommt etwas auf sie zu, ein zweiter Himmelskörper, ungefähr so groß wie der Mars. Ganz genau weiß es niemand, aber die meisten Forscher stellen es sich so vor: Die beiden stoßen zusammen. {aim}Und wie sie sich treffen, bestimmst du. Zieh ihn nach oben oder nach unten, und lass ihn dann los.",
+      "do": {"run": "aim", "for": "impact", "until": "graze", "prompt": "Hochziehen oder runterziehen, dann loslassen"}
+    },
+    {
+      "id": "wurf", "chapter": "Die Trümmer", "view": "debris",
+      "tell": "Überall Trümmer. Und jeder Brocken fliegt mit seinem eigenen Tempo. Was wird jetzt aus ihnen? {throw}Nimm dir einen Brocken, und wirf ihn selbst. Zieh am Pfeil. Je länger er ist, desto schneller fliegt der Brocken los. Und dann probier aus, was alles passieren kann.",
+      "do": {"run": "throw", "for": "thrown", "until": "all", "prompt": "Am Pfeil ziehen und loslassen"}
+    },
+    {
+      "id": "alle", "view": "cloud",
+      "tell": "Und jetzt alle auf einmal. {all}Die Erde zieht an jedem einzelnen Brocken. {slow}Die langsamen fallen zurück. {gone}Die ganz schnellen sind für immer weg. {stay}Und dazwischen? Ein Teil hat genug Tempo zur Seite. Auch diese Brocken werden zur Erde hingezogen, aber sie fliegen immer wieder an ihr vorbei und kreisen. {clump}Mit der Zeit stoßen sie zusammen, sie kleben aneinander, und am Ende wird daraus eine einzige Kugel. {moon}Unser Mond. {title}Er fällt nicht herunter, weil er aus dem besteht, was nicht heruntergefallen ist.",
+      "titles": {"title": "Er ist das, was nicht heruntergefallen ist."}
+    },
+    {
+      "id": "ziehen", "chapter": "Beide ziehen", "view": "tide",
+      "tell": "Damals stand er viel näher bei uns als heute. Er muss riesig ausgesehen haben. {cool}Die Erde kühlt ab, es regnet, Meere entstehen. Und jetzt wird etwas sichtbar, das man leicht übersieht. {earthpull}Die Erde zieht am Mond. {moonpull}Aber der Mond zieht auch an der Erde, und zwar genauso stark. {water}Dass er zieht, sieht man am Wasser. {drag}Nimm mal den Mond, und schieb ihn einmal um die Erde herum.",
+      "do": {"run": "drag", "for": "dragged", "until": "round", "prompt": "Den Mond einmal herumziehen"}
+    },
+    {
+      "id": "drehen", "chapter": "Immer weiter weg", "view": "spin",
+      "tell": "Ein Wasserberg auf der Seite des Mondes, und einer gegenüber. Nur steht die Erde nicht still. {spin}Sie dreht sich unter ihnen durch, und darum wechseln sich Ebbe und Flut ab. Sie dreht sich sogar schneller, als der Mond um sie kreist. {lead}Dabei nimmt sie die Wasserberge ein kleines Stück mit. Der nähere Berg eilt dem Mond also immer ein bisschen voraus. {forward}Und weil auch er am Mond zieht, zieht er ihn nach vorn. Nur ganz schwach, aber ohne Pause. Davon wird die Bahn des Mondes immer größer, und dafür dreht sich die Erde immer langsamer. {dial}Dreh jetzt mal selbst an der Erde, und schau, was in den viereinhalb Milliarden Jahren bis heute daraus wird.",
+      "do": {"run": "dial", "for": "turned", "until": "today", "prompt": "Mit dem Finger kreisen, dann dreht sich die Erde"}
+    },
+    {
+      "id": "heute", "chapter": "Heute", "view": "far",
+      "tell": "Da ist er heute, fast vierhunderttausend Kilometer weit weg. Und er entfernt sich immer noch, jedes Jahr um knapp vier Zentimeter. Ungefähr so schnell, wie deine Fingernägel wachsen. {home}Warum fällt der Mond also nicht herunter? Weil er seit seiner Entstehung zur Seite fliegt und die Erde dabei immer verfehlt. Und da draußen hält ihn fast nichts auf. {both}Die Erde zieht an ihm, und er zieht an ihr. Aber herunter kommt er nicht. {away}Im Gegenteil. Ganz langsam geht er fort."
+    },
+    {
+      "id": "raetsel", "chapter": "Ein Rätsel", "view": "mars",
+      "tell": "Zum Schluss ein Rätsel. Das ist der Mars, und das ist sein Mond Phobos. {fast}Phobos kreist ganz dicht über dem Mars, und zwar schneller, als der Mars sich dreht. Auch der Mars beult sich dabei ein winziges bisschen aus. {lag}Aber diesmal eilt die Beule nicht voraus, sie hinkt hinterher. {guess}Was glaubst du, was wird aus Phobos?",
+      "do": {"run": "guess", "for": "guessed", "until": "any", "prompt": "Tipp auf einen Weg"}
+    },
+    {
+      "id": "phobos", "view": "mars",
+      "tell": "{phobos}Er kommt dem Mars immer näher. Denn die Beule zieht ihn nicht nach vorn, sondern nach hinten. In ungefähr dreißig bis fünfzig Millionen Jahren {break}zerbricht er, oder er schlägt auf. Es gibt also wirklich einen Mond, der herunterkommt. Nur ist es eben nicht unserer."
+    },
+    {
+      "id": "erklaeren", "chapter": "Erklär es", "view": "today",
+      "explain": "Und jetzt du. Stell dir vor, ein Freund fragt dich: Warum fällt der Mond eigentlich nicht herunter? Was sagst du ihm?"
+    },
+    {
+      "id": "ende", "view": "today",
+      "questions": "Hast du noch eine Frage?"
+    }
+  ],
+  "explanation": {
+    "points": [
+      {"id": "zieht", "point": "Die Erde zieht am Mond, auch da draußen; es fehlt dort keine Schwerkraft."},
+      {"id": "tempo", "point": "Er ist schnell zur Seite unterwegs. Darum verfehlt er die Erde und kreist, statt herunterzufallen."},
+      {"id": "herkunft", "point": "Der Schwung zur Seite stammt aus seiner Entstehung: Er besteht aus den Trümmern eines Zusammenstoßes, die weder zurückgefallen noch davongeflogen sind."}
+    ],
+    "model": "Vor viereinhalb Milliarden Jahren ist wahrscheinlich etwas Großes in die junge Erde gekracht. Die langsamen Trümmer sind zurückgefallen, die ganz schnellen sind weggeflogen. Was dazwischen lag, ist oben geblieben und wurde zum Mond. Die Erde zieht immer noch an ihm, aber er ist so schnell zur Seite unterwegs, dass er sie immer verfehlt.",
+    "show": "cloud"
+  },
+  "guide": "The lesson tells a story: something as big as Mars probably hit the young earth; the moon is made of the debris that neither fell back nor flew away; its momentum sideways comes from there, so it keeps missing the earth. Both pull at each other, equally hard. The tides make the moon move away, very slowly. Do not bring in centrifugal force; if the person does, say what happens instead: only the pull is there, and it bends the way.",
+  "actions": [
+    {"name": "cloud", "shows": "after the impact all the debris flies at once: slow pieces fall back to the earth, the fastest are gone for good, and what is in between keeps circling and gathers into the moon"},
+    {"name": "throw", "shows": "three pieces are thrown, one after the other: too slow, it falls back; fast enough sideways, it stays up there; too fast, it is gone"},
+    {"name": "dance", "shows": "the earth and the moon pull equally hard at each other, and both go around one point inside the earth"},
+    {"name": "tides", "shows": "the moon pulls harder at the near side of the earth than at its middle and its far side; the water bulges"},
+    {"name": "leaving", "shows": "4.5 thousand million years in fast motion: the moon moves away, and the day grows from 5 to 24 hours"},
+    {"name": "laser", "shows": "a flash of light goes from the earth to the moon and back; that is how its distance is measured"},
+    {"name": "hikers", "shows": "two walkers start side by side at the equator, both go straight north, and meet at the pole; then a net of space that the earth bends, with the moon going straight on in it. This is Einstein's way of seeing it"}
+  ],
+  "misconceptions": [
+    {"belief": "Im Weltall gibt es keine Schwerkraft, oder der Mond ist zu weit weg.", "shows": "cloud", "why": "Die Erde zieht an jedem Brocken. Die zu langsamen holt sie zurück."},
+    {"belief": "Schwerkraft und Fliehkraft heben sich auf, der Mond ist im Gleichgewicht.", "shows": "throw", "why": "Hielten sich zwei Kräfte die Waage, flöge er geradeaus davon. Es bleibt ein Ziehen übrig, und das biegt seinen Weg."},
+    {"belief": "Etwas treibt den Mond an.", "shows": "cloud", "why": "Der Schwung zur Seite stammt aus dem Zusammenstoß, und da draußen bremst ihn fast nichts."},
+    {"belief": "Die Erde hat den Mond im Vorbeiflug eingefangen.", "shows": "cloud", "why": "Er ist wahrscheinlich aus den Trümmern eines Zusammenstoßes entstanden."},
+    {"belief": "Nur die Erde zieht am Mond.", "shows": "dance", "why": "Beide ziehen gleich stark aneinander. Dass der Mond zieht, sieht man an Ebbe und Flut."},
+    {"belief": "Der Mond kreist für immer auf derselben Bahn.", "shows": "leaving", "why": "Die Flutberge ziehen ihn nach vorn, und er entfernt sich knapp vier Zentimeter im Jahr."}
+  ],
+  "answers": [
+    {"q": "Wie zieht die Erde, so ganz ohne Seil?",
+     "say": "Man kann es Ziehen nennen, und damit rechnet man wunderbar. Einstein hat es aber noch anders erklärt. Stell dir zwei Wanderer vor, die am Äquator nebeneinander losgehen, beide genau nach Norden. Keiner biegt ab, und trotzdem treffen sie sich am Nordpol, weil der Boden unter ihnen gekrümmt ist. {curve}Genauso krümmt die Erde Raum und Zeit um sich herum, und der Mond läuft darin einfach geradeaus.",
+     "show": "hikers"},
+    {"q": "Zieht der Mond wirklich genauso stark an der Erde?",
+     "say": "Ja, genau gleich stark. Die Erde ist nur viel schwerer und lässt sich deshalb weniger bewegen. Aber sie wackelt. Beide kreisen um einen gemeinsamen Punkt, und der liegt ungefähr tausendsiebenhundert Kilometer unter der Erdoberfläche.",
+     "show": "dance"},
+    {"q": "Warum gibt es auf der anderen Seite auch einen Wasserberg?",
+     "say": "Weil der Mond an der nahen Seite der Erde stärker zieht als an ihrer Mitte, und an der fernen Seite schwächer. Die Erde wird also samt ihrem Wasser ein bisschen in die Länge gezogen, und zwar zu beiden Seiten.",
+     "show": "tides"},
+    {"q": "Haut der Mond irgendwann ganz ab?",
+     "say": "Nein. Er wandert nur so lange nach außen, wie sich die Erde schneller dreht, als er kreist. Und dabei bremst er sie ganz langsam aus. Bis beide gleich schnell wären, würde es viele Milliarden Jahre dauern. Vorher bläht sich die Sonne auf.",
+     "show": "leaving"},
+    {"q": "Werden dadurch auch die Tage länger?",
+     "say": "Ja! Kurz nach dem Einschlag hat ein Tag nur ungefähr fünf Stunden gedauert, heute sind es vierundzwanzig. Der Mond bremst die Erde immer noch, aber ganz wenig: In hundert Jahren wird ein Tag nur um rund zwei Millisekunden länger.",
+     "show": "leaving"},
+    {"q": "Woher weiß man das mit dem Einschlag?",
+     "say": "Vor allem von Steinen. Astronauten haben Mondgestein mitgebracht, und das ist dem Gestein der Erde verblüffend ähnlich. Außerdem hat der Mond nur einen kleinen Kern aus Eisen. Beides passt gut zu einem Zusammenstoß. Ganz sicher ist es aber nicht, an den Einzelheiten wird noch geforscht.",
+     "show": "cloud"},
+    {"q": "Woher weiß man, dass er sich entfernt?",
+     "say": "Auf dem Mond stehen Spiegel, die Astronauten dort aufgestellt haben. Man schickt von der Erde einen Laserstrahl hin und misst, wie lange er für Hinweg und Rückweg braucht. Jedes Jahr braucht er ein winziges bisschen länger.",
+     "show": "laser"},
+    {"q": "Warum fällt dann ein Ball herunter?",
+     "say": "Weil er viel zu langsam ist. Er macht es wie die Brocken, die zurückgefallen sind. Wäre keine Luft im Weg und könntest du ihn fast acht Kilometer in jeder Sekunde schnell werfen, dann käme auch er einmal um die ganze Erde herum.",
+     "show": "throw"},
+    {"q": "Warum schweben Astronauten, wenn da oben Schwerkraft ist?",
+     "say": "Weil sie fallen, zusammen mit ihrer Raumstation. Beide sausen so schnell zur Seite, dass sie die Erde dabei immer verfehlen, genau wie die Brocken, die oben geblieben sind. Und wer mitsamt seinem Zimmer fällt, der schwebt darin.",
+     "show": null}
+  ],
+  "simplified": [
+    "Der Zusammenstoß ist die Erklärung, die die meisten Forscher für die wahrscheinlichste halten. Bewiesen ist sie nicht.",
+    "Die Flutberge sind viel zu hoch gezeichnet und eilen dem Mond zu weit voraus, und die Beule des Mars ist auch übertrieben. In Wirklichkeit ist eine Flut auf dem offenen Meer nicht einmal einen Meter hoch.",
+    "Wo du die Erde drehst, stimmen die Abstände, aber Erde und Mond sind zu groß gezeichnet. Wo der kleine Mensch steht, sind sie viel zu nah beieinander.",
+    "Ein Teil der Trümmer wäre in Wirklichkeit erst durch Stöße untereinander auf eine Bahn gekommen, die nicht mehr zur Erde zurückführt. Und bis daraus der Mond wurde, dauerte es länger als hier, vermutlich Monate bis Jahrhunderte.",
+    "Die Bahn des Mondes ist als Kreis gezeichnet. In Wirklichkeit ist sie leicht oval.",
+    "Phobos ist riesig gezeichnet. In Wirklichkeit ist er nur gut zwanzig Kilometer groß."
+  ],
+  "sources": [
+    {"title": "Umrisse der Kontinente: Natural Earth, gemeinfrei", "url": "https://www.naturalearthdata.com/"}
+  ]
+}

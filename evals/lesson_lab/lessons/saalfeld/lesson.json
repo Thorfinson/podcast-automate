@@ -1,0 +1,146 @@
+{
+  "schema": "lab.3",
+  "id": "saalfeld",
+  "language": "de-DE",
+  "question": "Warum wechselte Saalfeld so oft den Besitzer?",
+  "idea": "Köln hatte das Pergament. Die Grafen hatten die Stadt.",
+  "audience": "Neugierige, die noch nichts über Saalfeld oder das Mittelalter wissen.",
+  "kind": "world",
+  "lane": "researched",
+  "home": "tower",
+  "steps": [
+    {
+      "id": "anfang", "chapter": "Saalfeld", "view": "town",
+      "tell": "Das ist Saalfeld, vor gut achthundert Jahren. {road}Hier kommt eine Straße über den Thüringer Wald. {tap}Und wem die Stadt gehört, der verdient daran. Tipp mal auf alles, was hier Geld bringt.",
+      "do": {"run": "tap", "for": "earned", "until": "all", "prompt": "Tipp auf die Kreise"}
+    },
+    {
+      "id": "haende", "chapter": "Von Hand zu Hand", "view": "chain",
+      "tell": "Zoll, Mühle, Münze und Gericht. Kein Wunder, dass viele Saalfeld haben wollen. {map}Zwischen dem Jahr tausend und dem Jahr vierzehnhundert bekommt es mindestens fünfmal einen neuen Herrn. {king}Zuerst gehört es dem König. Da ist es noch gar keine Stadt, nur ein Hof mit viel Land. {ezzo}Um tausendzwölf gibt der König es Ezzo, einem mächtigen Mann vom Rhein, mit dem er lange Streit hatte. Wohl, um endlich Frieden zu haben. {richeza}Gut vierzig Jahre später schenkt Ezzos Tochter es der Kirche von Köln. {barbarossa}Und um elfhundertachtundachtzig will Kaiser Barbarossa es wiederhaben. Also tauscht er: {abbeys}Köln bekommt zwei Klöster, und er bekommt Saalfeld. {uses}Man kann damit also Freunde gewinnen, man kann es verschenken, und man kann es tauschen."
+    },
+    {
+      "id": "otto", "chapter": "Du bist Otto", "view": "crown",
+      "tell": "Elfhundertachtundneunzig. {two}Zwei Männer wollen König sein. Der eine heißt Philipp. Der andere bist du. Du heißt Otto. {crown}Der Erzbischof von Köln krönt dich. {deed}Und in denselben Tagen bekommt er von dir eine Urkunde. Für seine Treue, steht darin, soll Saalfeld wieder seiner Kirche gehören. Für immer. {give}Gib sie ihm.",
+      "do": {"run": "give", "for": "given", "until": "cologne", "prompt": "Zieh die Urkunde zum Erzbischof"}
+    },
+    {
+      "id": "philipp", "view": "twice",
+      "tell": "{back}Die beiden Klöster aus Barbarossas Tausch holst du dir dafür zurück. {side}Aber sechs Jahre später steht der Erzbischof auf einmal bei Philipp. {crown2}Er krönt jetzt auch ihn. {again}Und ein paar Tage danach bekommt er auch von Philipp eine Urkunde. Darin steht wieder: Saalfeld gehört Köln. {look}Zwei Urkunden hat er jetzt. Aber hat er auch die Stadt? Sieh nach. Tipp auf Saalfeld.",
+      "do": {"run": "look", "for": "looked", "until": "any", "prompt": "Tipp auf Saalfeld"}
+    },
+    {
+      "id": "pergament", "view": "empty",
+      "tell": "{empty}Die Fahne von Köln weht hier nicht. Wer in diesen Jahren wirklich das Sagen hat, weiß heute niemand genau. {paper}Aber Köln hat Saalfeld wohl nie zurückbekommen. {title}Es stand nur auf dem Pergament.",
+      "titles": {"title": "Es stand nur auf dem Pergament."}
+    },
+    {
+      "id": "pfand", "chapter": "Das Pfand", "view": "pledge",
+      "tell": "Zwölfhundertacht. {dead}Philipp wird ermordet, und du machst Frieden mit seinen Leuten. {peace}Einer davon ist der Erzbischof von Magdeburg. {brothers}Seine Brüder sind die Grafen von Schwarzburg, und eine ihrer Burgen steht nicht weit von Saalfeld. {pledge}Sie sollen dir dienen, und dafür bekommen sie die Stadt. {thread}Aber nur als Pfand. Das heißt: Ein Faden bleibt in deiner Hand. Zahlst du ihnen irgendwann tausend Mark Silber, dann hast du sie wieder. {hand}Gib ihnen die Urkunde.",
+      "do": {"run": "hand", "for": "given", "until": "counts", "prompt": "Zieh die Urkunde zu den Grafen"}
+    },
+    {
+      "id": "wette", "view": "bet",
+      "tell": "Damit hast du zwei Versprechen gegeben. {forever}Köln hast du gesagt: für immer. {until}Den Grafen hast du gesagt: bis ich zahle. {bet}Was glaubst du, welches hält länger?",
+      "do": {"run": "bet", "for": "betted", "until": "any", "prompt": "Tipp auf eine Urkunde"}
+    },
+    {
+      "id": "zeit", "chapter": "Die Zeit vergeht", "view": "time",
+      "tell": "{switch}Die Grafen wechseln bald die Seite. Und du bist auch nicht mehr lange König. {time}Zieh jetzt die Zeit nach vorn, und schau, wer geht und wer bleibt.",
+      "do": {"run": "time", "for": "passed", "until": "1389", "prompt": "Zieh den Knopf nach rechts"}
+    },
+    {
+      "id": "bleibt", "view": "stays",
+      "tell": "Könige kommen, und Könige gehen. {nobody}Aber die tausend Mark hat, soweit wir wissen, nie einer bezahlt. {held}Köln hatte das Pergament. Die Grafen hatten die Stadt. {years}Aus deinem „Bis ich zahle“ sind hunderteinundachtzig Jahre geworden. {sale}Dann hat einer ihrer Nachfahren Schulden und verkauft Saalfeld {wettin}an eine Fürstenfamilie, die Wettiner. {many}So ging es oft. Könige verpfändeten ihr Land und holten es selten zurück. Auch so ging das Land der Könige nach und nach an Grafen und Fürsten.",
+      "titles": {"held": "Köln hatte das Pergament. Die Grafen hatten die Stadt.", "sale": ""}
+    },
+    {
+      "id": "raetsel", "chapter": "Ein Rätsel", "view": "rothenburg",
+      "tell": "Zum Schluss ein Rätsel. {town}Das ist Rothenburg, auch eine Stadt des Königs, gut hundertvierzig Jahre nach deinem Pfand. {karl}König Karl der Vierte verpfändet sie dem Bischof von Würzburg, auch für tausend Mark Silber. {oath}Die Bürger müssen jetzt dem Bischof gehorchen. {options}Was glaubst du, wie geht es aus?",
+      "do": {"run": "options", "for": "guessed", "until": "any", "prompt": "Tipp auf eine Antwort"}
+    },
+    {
+      "id": "frei", "view": "free",
+      "tell": "{paid}Schon nach knapp drei Jahren ist das Pfand ausgelöst. Aber nicht der König hat bezahlt, und auch kein Fürst. {free}Die Stadt hat sich selbst freigekauft. Der Faden war also noch da, und der König war einverstanden, dass die Stadt selbst zahlt. Warum in Saalfeld niemand gezahlt hat, sagen die Quellen nicht."
+    },
+    {
+      "id": "erklaeren", "chapter": "Erklär es", "view": "tower",
+      "explain": "Und jetzt du. Stell dir vor, du stehst mit Freunden in Saalfeld vor dem alten Turm, und jemand fragt dich: Warum hat diese Stadt eigentlich so oft den Besitzer gewechselt? Was sagst du?"
+    },
+    {
+      "id": "ende", "view": "tower",
+      "questions": "Hast du noch eine Frage?"
+    }
+  ],
+  "explanation": {
+    "points": [
+      {"id": "begehrt", "point": "Saalfeld brachte seinem Herrn etwas ein. Darum konnten Könige damit Leute gewinnen, es verschenken, tauschen oder verpfänden."},
+      {"id": "pergament", "point": "Ein Versprechen allein genügte nicht: Köln bekam Saalfeld von zwei Königen auf Pergament, hatte es danach aber wohl nie wirklich."},
+      {"id": "pfand", "point": "Die Grafen bekamen es nur als Pfand, und niemand löste es aus. Darum blieb es bei ihnen. (Wie lange und dass einer es am Ende verkaufte, muss niemand dazusagen.)"}
+    ],
+    "model": "Saalfeld brachte Geld ein, darum wollten es viele haben, und Könige konnten damit Freunde gewinnen oder es tauschen. Köln bekam es sogar zweimal versprochen, aber nur auf dem Pergament. Die Grafen aus der Nähe bekamen es bloß als Pfand. Doch keiner zahlte, und so behielten sie es hunderteinundachtzig Jahre, bis einer von ihnen es verkaufte.",
+    "show": "thread"
+  },
+  "guide": "The lesson tells a story: Saalfeld earned its lord money, so kings won friends with it, exchanged it and pledged it. The person plays King Otto the Fourth, who gives it to Cologne on parchment for ever in 1198 and to the counts of Schwarzburg as a pledge in 1208. Three things are kept apart in the picture: the flag says who really has the town, the parchment who was promised it, the thread who may redeem it. Cologne probably never got the town back; nobody is known to have paid the thousand marks. Reasons of the people involved are mostly guesses: say so. Never invent what would have happened otherwise.",
+  "actions": [
+    {"name": "chain", "shows": "the town's flag changes from lord to lord: king, Ezzo, Cologne, Emperor Barbarossa, the counts, the Wettins"},
+    {"name": "paper", "shows": "the archbishop of Cologne holds two parchments, but another flag than his flies over the town, and nobody knows whose"},
+    {"name": "thread", "shows": "the counts have the town, the king holds the thread, and the chest for the thousand marks stays empty"},
+    {"name": "centuries", "shows": "the years from 1208 to 1389 pass: kings come and go, the counts stay, the town and its tower grow"},
+    {"name": "silver", "shows": "a thousand marks of silver: two buckets full, as heavy as three grown men"},
+    {"name": "oath", "shows": "the townspeople raise their fingers and swear to a new lord"},
+    {"name": "roads", "shows": "the map with the two roads that meet at Saalfeld, one over the Thuringian Forest from the south, one from west to east"}
+  ],
+  "misconceptions": [
+    {"belief": "Saalfeld wurde immer wieder erobert.", "shows": "chain", "why": "Es wurde verschenkt, getauscht, verpfändet und verkauft."},
+    {"belief": "Köln hat Saalfeld von Otto wirklich bekommen und dann wieder verloren.", "shows": "paper", "why": "Es bekam eine Urkunde. Die Stadt hatte es danach wohl nie."},
+    {"belief": "Die Grafen haben Otto tausend Mark geliehen.", "shows": "thread", "why": "Geliehen haben sie ihm nichts, soweit wir wissen. Die tausend Mark waren der Preis, um die Stadt zurückzuholen."},
+    {"belief": "Ein Pfand gehört nach einer Frist dem, der es hat.", "shows": "thread", "why": "Das Pfand eines Königs hatte kein Ablaufdatum. Es kam nur niemand, der zahlte."},
+    {"belief": "Was für immer versprochen wurde, hielt im Mittelalter nie.", "shows": "chain", "why": "Der Verkauf an die Wettiner hielt mehr als fünfhundert Jahre. Bei Köln fehlte nicht das Wort, sondern die Stadt."}
+  ],
+  "answers": [
+    {"q": "Was waren tausend Mark wert?",
+     "say": "Eine Mark war damals ein Gewicht, ungefähr zweihundertdreißig Gramm Silber. Tausend Mark sind also gut zweihundert Kilogramm. Eingeschmolzen passt das in zwei große Eimer, und doch ist es so schwer wie drei erwachsene Männer. Was man in Saalfeld dafür kaufen konnte, wissen wir nicht.",
+     "show": "silver"},
+    {"q": "Warum hat nie jemand das Pfand ausgelöst?",
+     "say": "Aufgeschrieben hat es niemand. Man weiß nur: Der nächste König, Friedrich der Zweite, ließ den Grafen die Stadt. Und auch sonst haben Könige selten zurückgeholt, was sie einmal verpfändet hatten. Verfallen konnte so ein Pfand übrigens nicht, auch nach zweihundert Jahren nicht.",
+     "show": "thread"},
+    {"q": "Hat Otto sich das Geld von den Grafen geliehen?",
+     "say": "Nein, soweit wir wissen, haben sie ihm nichts geliehen. Sie bekamen die Stadt, als er mit ihrem Bruder Frieden schloss, und sollten ihm dafür dienen. Die tausend Mark waren der Preis, falls er sie zurückhaben wollte.",
+     "show": "thread"},
+    {"q": "Wer hatte Saalfeld denn wirklich, wenn nicht Köln?",
+     "say": "Das weiß man nicht genau. Ein Jahr nach deiner Urkunde gab Philipp die Stadt noch einem Dritten, dem Landgrafen von Thüringen. Später hat er sie ihm vermutlich wieder abgenommen. Fest steht nur: Zwölfhundertacht konntest du als König wieder über sie verfügen.",
+     "show": "paper"},
+    {"q": "Warum lief der Erzbischof zu Philipp über?",
+     "say": "Sicher weiß man es nicht. Aber Philipp war inzwischen der Stärkere, und sogar dein eigener Bruder hatte dich verlassen. Außerdem war dein Onkel gestorben, der König von England, und mit ihm versiegte das Geld, das deine Freunde bei Laune hielt.",
+     "show": null},
+    {"q": "Durfte der Graf die Stadt überhaupt verkaufen?",
+     "say": "Das ist bis heute unklar. Dem Namen nach gehörte Saalfeld wohl immer noch zum Reich. Deshalb versprach der Verkäufer in einem zweiten Brief, dass auch der König zustimmt. Aber entschieden hat er den Verkauf selbst.",
+     "show": "thread"},
+    {"q": "Haben die Leute in Saalfeld davon etwas gemerkt?",
+     "say": "Wie es ihnen dabei ging, hat niemand aufgeschrieben. Aber wenn der Herr wechselte, mussten sie dem neuen Treue schwören, mit erhobenen Fingern. So ist es aus der Zeit der Wettiner überliefert. Und beim Verkauf gingen auch Gericht und Zoll an den neuen Herrn.",
+     "show": "oath"},
+    {"q": "Warum wollte Barbarossa Saalfeld zurückhaben?",
+     "say": "Vermutlich wegen der Lage. Hier traf eine Straße aus dem Süden, die über den Thüringer Wald kam, auf eine Straße von Westen nach Osten. Barbarossa ließ neben dem alten Markt sogar eine neue Stadt anlegen. Aber von ihm selbst ist keine Urkunde über den Tausch erhalten, und so kennen wir seinen Grund nicht.",
+     "show": "roads"},
+    {"q": "Steht der Turm noch?",
+     "say": "Ja, als Ruine. Er heißt Hoher Schwarm, und du kannst ihn in Saalfeld besuchen. Die Grafen haben ihn um dreizehnhundert gebaut, sehr wahrscheinlich für ihre Verwalter.",
+     "show": null},
+    {"q": "Wer hat Philipp ermordet?",
+     "say": "Ein Adliger, der eigentlich zu ihm gehörte: Otto von Wittelsbach. Wahrscheinlich war er wütend, weil Philipp ihm eine seiner Töchter versprochen und sie ihm dann doch nicht gegeben hatte. Dass du dahintergesteckt hast, dafür gibt es keinen Beleg.",
+     "show": null},
+    {"q": "Wie ging es nach dem Verkauf weiter?",
+     "say": "Saalfeld blieb bei den Wettinern, in verschiedenen Zweigen der Familie, bis es neunzehnhundertachtzehn in Deutschland keine regierenden Fürsten mehr gab. Das sind noch einmal mehr als fünfhundert Jahre.",
+     "show": null}
+  ],
+  "simplified": [
+    "Was unsicher ist, ist gestrichelt gezeichnet: warum die Könige Saalfeld hergaben, wer die Stadt zwischen 1198 und 1208 wirklich hatte und ob sie am Ende noch ein Pfand war. 1323 und 1330 gab Ludwig der Bayer sie den Grafen als Lehen, 1361 kam sie unter böhmische Oberhoheit.",
+    "Wie Saalfeld damals aussah, weiß niemand genau. Häuser, Mühle und Brücke sind erfunden. Bezeugt sind Münze, Zölle, Gerichte und Mühlen, in Philipps Urkunde von 1205, und der Hohe Schwarm aus der Zeit um 1300.",
+    "Dass Ezzos Tochter Saalfeld verschenkte, steht in Urkunden, die später verändert wurden. Sie durfte es bis zu ihrem Tod nutzen. Der Tausch mit Barbarossa ist nur aus späteren Urkunden bekannt, er liegt zwischen 1168 und 1189.",
+    "In Ottos und Philipps Urkunden standen noch viele andere Dinge. Und zwischen beiden gab Philipp die Stadt auch einmal dem Landgrafen von Thüringen.",
+    "Die Grafen nannten sich nach ihren Burgen Schwarzburg und Käfernburg. Verkauft hat Graf Günther von Ranis, für 7001 Schock Freiberger Groschen."
+  ],
+  "sources": [
+    {"title": "Recherche des Podcasts „Orlagau und Oberland, 899 bis um 1400“, Folge 8", "url": null},
+    {"title": "Küsten und Flüsse: Natural Earth, gemeinfrei", "url": "https://www.naturalearthdata.com/"}
+  ]
+}
