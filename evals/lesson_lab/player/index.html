@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#cbdfea">
+<title>Lektion</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/player/player.css">
+</head>
+<body>
+<canvas id="stage" aria-label="Bewegtes Bild der Lektion"></canvas>
+
+<p id="big" aria-live="polite"></p>
+<p id="prompt" aria-live="polite"></p>
+<p id="sub" hidden></p>
+
+<section id="panel" hidden aria-label="Fragen und Erklären">
+  <header><h2 id="panel-title"></h2><button id="panel-close" type="button" aria-label="Schließen">×</button></header>
+  <div id="talk" aria-live="polite"></div>
+  <div id="chips"></div>
+  <form id="form">
+    <input id="input" type="text" maxlength="600" autocomplete="off" enterkeyhint="send">
+    <button id="mic" type="button" aria-label="Sprechen" hidden></button>
+    <button id="send" type="submit">Senden</button>
+  </form>
+  <button id="other" type="button" hidden></button>
+</section>
+
+<nav id="bar" hidden>
+  <button id="toggle" type="button" aria-label="Pause"></button>
+  <div id="track"></div>
+  <button id="subs" type="button" aria-pressed="false" aria-label="Untertitel">UT</button>
+  <button id="why" type="button">Warum?</button>
+</nav>
+
+<div id="start">
+  <h1 id="question"></h1>
+  <button id="go" type="button" disabled>Los</button>
+  <p id="voice-row"><label for="voice">Stimme</label> <select id="voice"></select></p>
+  <p id="more"></p>
+</div>
+<div id="end" hidden>
+  <h1 id="idea"></h1>
+  <div><button id="again" type="button">Noch mal von vorn</button><button id="about" type="button">Was hier vereinfacht ist</button></div>
+  <ul id="notes" hidden></ul>
+</div>
+<script type="module" src="/player/player.js"></script>
+</body>
+</html>
