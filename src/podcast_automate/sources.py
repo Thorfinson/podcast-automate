@@ -1406,6 +1406,19 @@ def document_id(address):
     return "src_" + hashlib.sha256(address.encode()).hexdigest()[:16]
 
 
+def read_as(sources, local: Path) -> SourceDocument | None:
+    """The document of ``sources`` that a research run read ``local`` as; None when it was not read, or changed since.
+
+    The id comes from the file's absolute path, so a project copied or moved elsewhere names the same file anew; the
+    content the research read still counts as that source (D-178; 2026-10-19, the copy „Orlagau (ElevenLabs)“)."""
+    if not local.is_file():
+        return None
+    content, identifier = file_hash(local), document_id(str(local))
+    document = next((s for s in sources if s.id == identifier), None) or next(
+        (s for s in sources if s.raw_hash == content), None)
+    return document if document is not None and document.raw_hash == content else None
+
+
 def import_source(candidate: SourceCandidate, root: Path, run_id: str, *, local: Path | None = None,
                   downloaded: tuple[bytes, str, str] | None = None, library: dict | None = None,
                   citation: str = "") -> tuple[SourceDocument, Path]:

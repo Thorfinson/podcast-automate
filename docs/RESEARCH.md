@@ -75,8 +75,9 @@ answers already there (`pla research <project> --extend RUN_ID`; the button on t
 [research page](STUDIO.md#research-decisions-and-limits); `research_extension.py`; why: D-292).
 
 - It works when the brief differs from the finished run's only by focus questions added after the ones it had, so every
-  earlier requirement keeps its id. After any other change (`extension_brief_changed`), and for an unfinished run or
-  one with the written dossier of older runs (`extension_run_unsuitable`), start a new research.
+  earlier requirement keeps its id. After any other change, a local source changed in place included
+  (`extension_brief_changed`), and for an unfinished run or one with the written dossier of older runs
+  (`extension_run_unsuitable`), start a new research.
 - The new run copies the finished run's sources and takes its verified answers over; the finished run stays unchanged.
   Its first search covers only the added questions and sees the sources already there. A source the finished run left
   out for its source limit may be read now.

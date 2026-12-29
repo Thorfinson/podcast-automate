@@ -441,7 +441,7 @@
  "error.code.elevenlabs_unavailable": "ElevenLabs is temporarily unreachable. Resume later; finished passages stay saved.",
  "error.code.episode_busy": "This episode is being recorded right now.",
  "error.code.episodes_locked": "An earlier episode could not be moved to the archive, probably because one of its files is open, for example in a running recording. Let that finish, then resume.",
- "error.code.extension_brief_changed": "Adding to a research works only when nothing but focus questions at the end of the brief was added since. After other changes, start the research over.",
+ "error.code.extension_brief_changed": "Adding to a research works only when nothing but focus questions at the end of the brief was added since and your own source files are unchanged. After other changes, start the research over.",
  "error.code.extension_run_unsuitable": "Nothing can be added to this research: it is not finished, or an older version of the Studio made it. Start the research over.",
  "error.code.ffmpeg_missing": "FFmpeg was not found. Install it so that the Studio can assemble audio.",
  "error.code.ffprobe_missing": "ffprobe, part of FFmpeg, was not found. Install FFmpeg completely.",

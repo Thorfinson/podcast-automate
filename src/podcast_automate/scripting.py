@@ -6,7 +6,6 @@ deterministic outline and script checks live in :mod:`script_checks` and are re-
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import uuid
@@ -37,7 +36,7 @@ from .script_pipeline import ScriptRun  # noqa: F401
 from .series_review import (SERIES_REVIEW_VERSION, SeriesReview, reviewed_scripts, round_scope, series_issues,
                             series_report)
 from .story_agent import TARGET_SHARE, agent_length, draft_length, story_entry
-from .sources import cited_documents
+from .sources import cited_documents, read_as
 from .storage import (bound_brief, digest, file_hash, load_project, project_hash, project_lock, read_yaml, write_json,
                       write_yaml)
 from .teaching import DESIGN_VERSION, TEACHING_VERSION
@@ -126,16 +125,9 @@ def load_research(root: Path, config):
             quality.get("brief_hash") != digest(requirements_for(config))):
         raise AppError("Die Recherche deckt den ursprünglichen Auftrag noch nicht vollständig ab. Zuerst die offenen Leitfragen recherchieren.",
                        code="research_coverage_incomplete", status="blocked")
-    for local in local_files:
-        source_id = "src_" + hashlib.sha256(str(local).encode()).hexdigest()[:16]
-        content = file_hash(local) if local.is_file() else None
-        # The id comes from the file's absolute path, so a project copied or moved elsewhere names the same file anew;
-        # the content the research read still counts as that source (D-178; 2026-10-19, the copy „Orlagau (ElevenLabs)“).
-        saved_source = next((s for s in sources.sources if s.id == source_id), None) or next(
-            (s for s in sources.sources if content is not None and s.raw_hash == content), None)
-        if not saved_source or content is None or content != saved_source.raw_hash:
-            raise AppError("Lokale Quelle seit der Recherche geändert oder nicht eingelesen.",
-                           code="inputs_changed", status="blocked")
+    if any(read_as(sources.sources, local) is None for local in local_files):
+        raise AppError("Lokale Quelle seit der Recherche geändert oder nicht eingelesen.",
+                       code="inputs_changed", status="blocked")
     if validate_dossier(dossier, discovery, context):
         raise AppError("Dossier verletzt Quellenprüfung.", code="invalid_evidence", status="blocked")
     return run_id, dossier, discovery, sources, context

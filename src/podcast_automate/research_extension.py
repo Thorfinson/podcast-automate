@@ -31,6 +31,7 @@ from .research_models import ResearchDiscovery, SourceIndex
 from .research_quality import quality_brief, requirements_for
 from .research_tasks import QuestionPlan
 from .runner import manifest_path
+from .sources import read_as
 from .storage import bound_brief, digest, file_hash, inside, project_hash, read_optional_json, read_yaml, write_json
 
 # requirements_for numbers the central question first. A synthesis that answers it takes the added answers up.
@@ -102,7 +103,17 @@ def extension_of(root, config, run_id):
         raise AppError("Ein Nachtrag braucht neue Leitfragen am Ende der bisherigen und sonst dieselbe Vorgabe wie der "
                        "Recherchelauf. Für jede andere Änderung eine neue Recherche starten.",
                        code="extension_brief_changed", status="blocked")
-    return {"run_id": manifest.run_id, "requirement_ids": [row["id"] for row in added], "state_hash": digest(state)}
+    extends = {"run_id": manifest.run_id, "requirement_ids": [row["id"] for row in added], "state_hash": digest(state)}
+    if config.local_sources:
+        # The brief names a local source by its path only. The run would keep the text the finished one read, and no
+        # script could be written from it: a script run refuses such a file by the same rule (scripting.load_research).
+        read = extended_index(root, extends).sources
+        changed = [value for value in config.local_sources if read_as(read, (root / value).resolve()) is None]
+        if changed:
+            raise AppError("Lokale Quelle seit der Recherche geändert oder nicht eingelesen: " + ", ".join(changed) +
+                           ". Für einen Nachtrag die gelesene Fassung zurücklegen, sonst eine neue Recherche starten.",
+                           code="extension_brief_changed", status="blocked")
+    return extends
 
 
 def extended_work(root, extends):
