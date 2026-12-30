@@ -2,7 +2,7 @@
 title: Scripts
 doc_type: business-logic
 status: current
-last_reviewed: 2026-12-29
+last_reviewed: 2026-12-30
 covers:
   - src/podcast_automate/scripting.py
   - src/podcast_automate/script_pipeline.py
@@ -352,7 +352,9 @@ drafts 14 % longer without making them better.
   open question about a person, a danger the listener sees earlier, a plan put to the test, two explanations, something
   that does not fit) and from the hosts second (a question, an objection, an experience, an expectation). The hosts
   never bet or keep a score; until 2026-12-29 the task asked for an early bet or claim of host_b's in every episode
-  (why: D-298). A project with a third host appends
+  (why: D-298). At every chapter change a host says, out of the talk, what has become clear for the episode's question
+  and what is still open; what carries the episode is never out of hearing for a whole chapter, and a run of studies
+  or cases pauses for what they show together (why: D-299). A project with a third host appends
   its cast ([Three hosts](#three-hosts)); a revision appends its own steps ([Revising a script](#revising-a-script)).
 - **Four command scripts**, the only commands the session may run besides the file tools (Read, Write, Edit, Glob,
   Grep; [Local files](SECURITY.md#local-files)). They and their `context.json` lie beside the agent's folder, in
@@ -382,7 +384,7 @@ The folder's `.ignore` lifts the project's own `.gitignore` for the session, whi
 Glob: until 23 December 2026 a search in `earlier/` found nothing.
 
 A session's draft stands on resume while its material and task are unchanged (`story_agent.SESSION_VERSION`
-`story_agent.v8-devices`; a draft accepted under `v5` to `v7`, or a session cut off under them, still counts when its
+`story_agent.v9-bearings`; a draft accepted under `v5` to `v8`, or a session cut off under them, still counts when its
 folder holds the same material: `story_agent.same_task`); a repeated session moves the earlier one's files
 to `attempts/NN/`. A repeated session on the same material starts from the cut session's `plan.md`, `draft.json`,
 `outline.json`, `sources_used.json` and `best_draft.json`, so a session cut by a limit does not pay for its work twice

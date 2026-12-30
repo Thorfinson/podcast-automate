@@ -390,6 +390,18 @@ class StoryAgentChecksTests(unittest.TestCase):
         self.assertIn("a way to prepare the turn the earlier episodes have not used", text)
         self.assertIn("let the pull come from the story before it comes from the hosts", text)
 
+    def test_the_task_keeps_the_listeners_bearings_without_a_programme_of_the_episode(self):
+        """2026-12-30: „Vom Transformer bis heute“ 2 left its thread out for 15 minutes and told nine studies in 14
+        minutes before the first look back; the task forbade announcing anything and asked for nothing in its place."""
+        for revision in (False, True):
+            text = " ".join(task_text("de-DE", 45, revision=revision).split())
+            self.assertIn("At every chapter change, just before or just after it, a host says in a sentence or two what "
+                          "has become clear for the episode's question and what is still open", text)
+            self.assertIn("never stays out of hearing for a whole chapter", text)
+            self.assertIn("stop on the way for what they show together", text)
+            self.assertIn("what is clear and still open when it ends", text, "the plan settles it before the draft")
+            self.assertIn("Never announce what the episode will do", text)
+
     def test_a_third_host_and_a_revision_extend_the_task(self):
         text = task_text("de-DE", 20, 2, cast="THREE HOSTS. The cast.", revision=True)
         self.assertIn("## Three hosts\n\nTHREE HOSTS. The cast.", text)
