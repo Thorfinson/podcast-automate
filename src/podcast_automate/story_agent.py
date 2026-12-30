@@ -66,10 +66,12 @@ TARGET_SHARE = 0.95
 # own folder only (allowed_tools), and Grep works in it (SEARCHABLE).
 # v8: the task no longer asks for a bet of host_b's, which 94 of 104 episodes had come to mention, and counts the
 # devices of the earlier episodes as used up (2026-12-29).
-SESSION_VERSION = "story_agent.v8-devices"
+# v9: the task asks for the listener's bearings at every chapter change and in a run of studies (2026-12-30).
+SESSION_VERSION = "story_agent.v9-bearings"
 # The versions before: a draft their session left and the run accepted stands on resume, and a session of theirs that
 # was cut goes on from its files, as long as its material still says the same (same_task).
-LEGACY_SESSION_VERSIONS = ("story_agent.v7-scoped", "story_agent.v6-commands", "story_agent.v5-audience")
+LEGACY_SESSION_VERSIONS = ("story_agent.v8-devices", "story_agent.v7-scoped", "story_agent.v6-commands",
+                           "story_agent.v5-audience")
 ORIENTATION_VERSION = "orientation_sheet.v1"
 ORIENTATION_CHECK_VERSION = "orientation_check.v1"
 # v2: the editor hears the script as the brief's audience, with the hosts by name and part (critique_input).

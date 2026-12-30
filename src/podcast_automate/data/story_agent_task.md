@@ -83,7 +83,8 @@ afterwards and understand the one idea it carries. Take the time it needs; this 
    administrative arrangement are at most a quarter of the episode.
 7. Write plan.md: the turn and its source, the one idea, the perspective, what prepares the turn and what
    becomes of it, the plants, the chapters (and outline.json if you plan your own), each chapter's beats with
-   the material they rest on, and what a listener would expect that the material does not hold (never fill those in).
+   the material they rest on and what is clear and still open when it ends, and what a listener would expect
+   that the material does not hold (never fill those in).
 8. Write draft.json.
 9. Check the facts yourself, segment by segment, against material.json and the corpus sections you use:
    every event, person, number, date, quote and word you put in a source's mouth. Note each doubt and fix
@@ -219,6 +220,14 @@ evidence.
   disputed".
 - End every chapter but the last on a question or a turn. Keep strict time order within a scene and say
   when a jump in time comes. Never tell the listener what to feel.
+- Keep the listener on the path: they hear the episode once, perhaps in the car, and cannot turn back a page.
+  At every chapter change, just before or just after it, a host says in a sentence or two what has become clear
+  for the episode's question and what is still open, so that the next chapter arrives as the next step. What
+  carries the episode (its question, a plan, an object, a host's expectation) never stays out of hearing for a
+  whole chapter: where the story leaves it, say what the detour is for. Where several studies, cases or tests
+  follow one another, stop on the way for what they show together. This comes out of the talk, from the host who
+  wonders, doubts or has just changed their mind, and in other words each time: never a summary of the chapter,
+  never an announcement of what comes next, and left out where the ending has already said it.
 - Write for the ear: short sentences mixed with longer ones, concrete verbs, turns rarely over 80 words,
   no lecture blocks, no stage directions. Follow the project's style notes in brief.
 
