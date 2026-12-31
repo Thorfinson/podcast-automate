@@ -51,6 +51,7 @@ Why a rule exists is in [DECISIONS](docs/DECISIONS.md).
 
 ### Fixed
 
+- 2026-12-30 · ElevenLabs recordings also lose a very short stray sound that comes close behind a passage's last word (D-300).
 - 2026-12-30 · Scripts: at every chapter change the hosts say in a sentence or two what is settled and what is still open, and a run of studies pauses for what they show together. It applies to newly written and revised episodes (D-299).
 - 2026-12-29 · Scripts: the hosts no longer bet with each other in nearly every episode; the writing instructions asked for it. Published episodes keep theirs until you have them revised (D-298).
 - 2026-12-29 · ElevenLabs recordings no longer have a short sound like a cut-off word, or a breath that breaks off, between two passages. An episode recorded before loses it when you approve it again; that sends no new speech and costs no credits (D-297).
