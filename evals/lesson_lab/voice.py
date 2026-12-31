@@ -210,7 +210,7 @@ def main():
     speech = None
     if options.engine == "elevenlabs" and not options.dry_run:
         from podcast_automate.key_store import SERVICE, Vault
-        speech = ElevenLabsSpeech(Vault().backend().get_password(SERVICE, "elevenlabs") or None, model="eleven_v4")
+        speech = ElevenLabsSpeech(Vault().backend().get_password(SERVICE, "elevenlabs") or None)
         speech.require_key()
     for voice in options.voices:
         if options.dry_run:

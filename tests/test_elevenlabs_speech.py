@@ -17,7 +17,8 @@ from podcast_automate.episode_audio import run_episode_audio
 from podcast_automate.errors import AppError
 from podcast_automate.models import EpisodeScript, Segment
 from podcast_automate.scripting import run_script
-from podcast_automate.speech import ELEVENLABS_MODEL, GEMINI_MODEL, OWN_AUDIO, AudioChoice, selected_audio
+from podcast_automate.speech import (ELEVENLABS_MODEL, GEMINI_MODEL, OWN_AUDIO, AudioChoice, audio_catalog,
+                                     selected_audio)
 from podcast_automate.storage import load_project, read_yaml, write_json, write_yaml
 from tests import script_fixtures as fixtures
 from tests.test_google_speech import pcm, segments
@@ -111,14 +112,15 @@ class EngineTests(unittest.TestCase):
         opener.open.side_effect = dialogue_answer
         with patch("podcast_automate.elevenlabs_speech.build_opener", return_value=opener):
             turbo = self.call(ElevenLabsSpeech(KEY, model="eleven_v4_turbo"))
-            v4 = self.call(self.engine)
+            v4 = self.call(ElevenLabsSpeech(KEY, model="eleven_v4"))
         self.assertNotEqual(turbo, v4)
         self.assertEqual([json.loads(call.args[0].data)["model_id"] for call in opener.open.call_args_list],
-                         ["eleven_v4_turbo", ELEVENLABS_MODEL])
+                         ["eleven_v4_turbo", "eleven_v4"])
         self.assertEqual(json.loads(turbo.with_suffix(".json").read_text(encoding="utf-8"))["settings"]["model"],
                          "eleven_v4_turbo")
-        choice = AudioChoice(provider="elevenlabs_tts", voices=VOICES, model="eleven_v4_turbo")
-        self.assertEqual(choice.model_dump()["model"], "eleven_v4_turbo", "a chosen Turbo is not reset to v4")
+        for model in ("eleven_v4_turbo", "eleven_v4"):
+            choice = AudioChoice(provider="elevenlabs_tts", voices=VOICES, model=model)
+            self.assertEqual(choice.model_dump()["model"], model, "a chosen model is not reset to the default")
         with self.assertRaises(AppError) as unknown:
             ElevenLabsSpeech(KEY, model="eleven_v5")
         self.assertEqual(unknown.exception.code, "invalid_speech")
@@ -214,6 +216,11 @@ class EngineTests(unittest.TestCase):
 
 
 class AudioChoiceTests(unittest.TestCase):
+    def test_a_choice_without_an_elevenlabs_model_takes_turbo(self):
+        """The user's decision of 2026-12-30 (D-301): Turbo everywhere unless v4 is chosen."""
+        self.assertEqual(AudioChoice(provider="elevenlabs_tts", voices=VOICES).model, "eleven_v4_turbo")
+        self.assertEqual(audio_catalog()["elevenlabs_tts"]["default_model"], "eleven_v4_turbo")
+
     def test_elevenlabs_takes_account_voice_ids_its_own_model_and_styles(self):
         choice = AudioChoice(provider="elevenlabs_tts", voices=VOICES, model=GEMINI_MODEL, alternate_roles=False)
         self.assertTrue(choice.remote)
