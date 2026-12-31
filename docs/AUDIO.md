@@ -281,12 +281,12 @@ choice](#a-projects-own-speech-choice)), and store the **ElevenLabs key** („El
 
 ### The speech request
 
-- **Model:** „Eleven v4“ by default, or „Eleven v4 Turbo“ for half the credits, chosen under "Speech model" („Sprachmodell“) on
-  the settings page or in a project's own choice. A Turbo take is cached apart from a v4 take of the same passage
-  (the model is in its key), so switching records anew. Measured on 2026-11-10 with one Geld verstehen passage
-  (three voices, with context, 1,547 characters sent): v4 750 credits, Turbo 375, both about 90 seconds; blind,
-  the user heard Leo's voice a little lower in quality with Turbo (why: D-196). ElevenLabs' docs name Turbo
-  only for the dialogue WebSocket; its HTTP Text to Dialogue took it with three voices and the context.
+- **Model:** „Eleven v4 Turbo“ by default (why: D-301), or „Eleven v4“ at twice the credits, chosen under "Speech
+  model" („Sprachmodell“) on the settings page or in a project's own choice. A Turbo take is cached apart from a v4
+  take of the same passage (the model is in its key), so switching records anew. Measured on 2026-11-10 with one Geld
+  verstehen passage (three voices, with context, 1,547 characters sent): v4 750 credits, Turbo 375, both about 90
+  seconds; blind, the user heard Leo's voice a little lower in quality with Turbo (why: D-196). ElevenLabs' docs name
+  Turbo only for the dialogue WebSocket; its HTTP Text to Dialogue took it with three voices and the context.
 - `POST https://api.elevenlabs.io/v1/text-to-dialogue/with-timestamps?output_format=pcm_24000`
   (`elevenlabs_speech.ELEVENLABS_ENDPOINT`), the key only in the `xi-api-key` header. The body is the passage's turns
   as `inputs` (`text`, `voice_id`), `model_id` `eleven_v4` or `eleven_v4_turbo` (`speech.ELEVENLABS_MODELS`, see

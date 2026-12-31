@@ -24,6 +24,7 @@ Why a rule exists is in [DECISIONS](docs/DECISIONS.md).
 
 ### Changed
 
+- 2026-12-30 · ElevenLabs speaks with „Eleven v4 Turbo“ unless you choose v4: half the credits for each episode. Projects with a saved choice keep theirs (D-301).
 - 2026-12-25 · "All remaining episodes" writes a series faster: while one episode is reviewed, the next is already written and the one after it collects its material. The job bar and the outline page show what runs alongside; every check stays, and a stopped series goes on where each episode was (D-293).
 - 2026-12-24 · Scripts are written by Claude Opus 5.6, and the presets offer Opus 5.6, Sonnet 5.6 and GPT-6.3 Astra. Update the tools first: writing scripts now needs Claude Code 2.1.354 (`claude update`), GPT-6.3 Astra needs Codex 0.177.0 (`npm install -g @openai/codex@latest`) and a paid ChatGPT plan. Saved choices and started runs keep their model: pick the new preset once in the settings (D-291).
 - 2026-12-24 · A Codex too old for the chosen model stops with a clear message, and `pla doctor` says when Claude Code is too old to write scripts (D-291).
