@@ -33,9 +33,15 @@ PAUSE_TAGS = ("<short pause>", "<long pause>")
 # ElevenLabs hears the beginning of the next passage as context, and a quarter of its takes start on it: after the last
 # word and a silence comes a sound of some 10 to 250 ms, cut hard at the end of the file. Measured on 2,279 takes
 # (2026-12-29): 528 of 1,999 asked with that context, 5 of 280 without. The shortest closing word after such a silence
-# ("Oder?", "Wer?") took 340 ms, and what may be the release of a final t came within 180 ms: neither meets both bounds.
+# ("Oder?", "Wer?") took 340 ms.
 STRAY_AFTER_SECONDS = 0.2
 STRAY_SOUND_SECONDS = 0.24
+# The same sound also comes closer behind the last word (F 4 at 19:15: 40 ms after 180 ms of silence). There only a
+# shorter one counts, for a word's last sounds may follow the closure of a t or k: in the 2,855 takes of 2026-12-30, as
+# the assembly converts them, every such ending that reached the end of a file came after at most 60 ms of silence,
+# and all 33 sounds after 80 to 190 ms, of up to 70 ms, were stray ones.
+ONSET_AFTER_SECONDS = 0.07
+ONSET_SOUND_SECONDS = 0.1
 # The cut lies this far before the sound, whose soft onset may still count as silence.
 STRAY_MARGIN_SECONDS = 0.04
 # Some takes go on with the next voice breathing in, and break off in that breath or on the first sound after it. A
@@ -118,15 +124,37 @@ def shortened_silences(samples, rate, channels=1):
     return result, removed
 
 
-def broken_breath(samples, rate, channels=1):
-    """The frames to cut from the end of ``samples`` where they break off in a breath after the last word, or on a sound
-    of at most STRAY_SOUND_SECONDS right after that breath (BREATH_LEVEL); else 0."""
+def end_peaks(samples, rate, channels=1):
+    """The peak of every BREATH_WINDOW_SECONDS in the last 1.5 s of ``samples``, and the frames of such a window."""
     window = round(rate * BREATH_WINDOW_SECONDS)
     count = min(len(samples) // channels // window, round(1.5 / BREATH_WINDOW_SECONDS))
     first = len(samples) - count * window * channels
     chunks = (samples[first + n * window * channels:first + (n + 1) * window * channels] for n in range(count))
-    peaks = [max(max(chunk), -min(chunk)) for chunk in chunks]
-    end = count
+    return [max(max(chunk), -min(chunk)) for chunk in chunks], window
+
+
+def broken_onset(samples, rate, channels=1):
+    """The frames to cut from the end of ``samples`` where they break off on a sound of at most ONSET_SOUND_SECONDS after
+    at least ONSET_AFTER_SECONDS of silence; else 0."""
+    peaks, window = end_peaks(samples, rate, channels)
+    start = len(peaks)
+    while start and peaks[start - 1] >= SILENCE_LEVEL:
+        start -= 1
+    quiet = start
+    while quiet and peaks[quiet - 1] < SILENCE_LEVEL:
+        quiet -= 1
+    sound, silence = (len(peaks) - start) * window, (start - quiet) * window
+    # A silence that opens the recording has no speech before it: the short sound is all there is.
+    if not quiet or not 0 < sound <= round(ONSET_SOUND_SECONDS * rate) or silence < round(ONSET_AFTER_SECONDS * rate):
+        return 0
+    return sound + min(round(STRAY_MARGIN_SECONDS * rate), silence // 2)
+
+
+def broken_breath(samples, rate, channels=1):
+    """The frames to cut from the end of ``samples`` where they break off in a breath after the last word, or on a sound
+    of at most STRAY_SOUND_SECONDS right after that breath (BREATH_LEVEL); else 0."""
+    peaks, window = end_peaks(samples, rate, channels)
+    end = count = len(peaks)
     while end:
         start = end
         while start and peaks[start - 1] >= SILENCE_LEVEL:
@@ -148,9 +176,9 @@ def broken_breath(samples, rate, channels=1):
 
 
 def clean_end(samples, rate, channels=1):
-    """``samples`` without a stray sound at their end (STRAY_SOUND_SECONDS, broken_breath), and the frames removed. A
-    take that ends in a sound which is no stray one keeps it and fades out over END_FADE_SECONDS; one that ends in
-    silence stays."""
+    """``samples`` without a stray sound at their end (STRAY_SOUND_SECONDS, broken_breath, broken_onset), and the frames
+    removed. A take that ends in a sound which is no stray one keeps it and fades out over END_FADE_SECONDS; one that
+    ends in silence stays."""
     total = len(samples) // channels
     span = min(total, rate)
     runs = silent_runs(samples[(total - span) * channels:], rate, channels)
@@ -164,7 +192,7 @@ def clean_end(samples, rate, channels=1):
         if length >= STRAY_AFTER_SECONDS * rate and (start or span < total):
             removed = sound + round(STRAY_MARGIN_SECONDS * rate)
             return samples[:(total - removed) * channels], removed
-    if removed := broken_breath(samples, rate, channels):
+    if removed := broken_breath(samples, rate, channels) or broken_onset(samples, rate, channels):
         return samples[:(total - removed) * channels], removed
     result, fade = array("h", samples), min(total, round(END_FADE_SECONDS * rate))
     for frame in range(fade):

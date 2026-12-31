@@ -2,7 +2,7 @@
 title: Audio
 doc_type: business-logic
 status: current
-last_reviewed: 2026-12-29
+last_reviewed: 2026-12-30
 covers:
   - src/podcast_automate/audio.py
   - src/podcast_automate/speech.py
@@ -573,6 +573,9 @@ cut-off start of a word. Assembly cuts it from ElevenLabs passages (`audio.clean
   (`audio.broken_breath`). The breath goes too: after at least 40 ms of silence, at least 60 ms below -30 dBFS followed
   by at most 0.24 seconds of louder sound, or at least 120 ms of such breath alone, up to the end of the file. A breath
   that comes to its end stays.
+- Close behind the last word only a shorter sound counts: at most 0.1 seconds (`audio.ONSET_SOUND_SECONDS`) after at
+  least 70 ms of silence (`audio.ONSET_AFTER_SECONDS`), up to the end of the file (`audio.broken_onset`; why: D-300). A
+  final t, whose release follows its own short closure, stays.
 - The cut lies 40 ms before the sound or the breath, or halfway through a shorter silence; the silence before it and the
   pause after the passage stay.
 - A take that ends in the middle of any other sound keeps it and fades out over its last 20 ms.

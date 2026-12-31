@@ -76,10 +76,11 @@ class SilenceTests(unittest.TestCase):
         stereo = array("h", [value for sample in take(460, 40) for value in (sample, sample)])
         self.assertEqual(clean_end(stereo, rate, channels=2)[1], 80)
         self.assertEqual(len(clean_end(stereo, rate, channels=2)[0]), len(stereo) - 160)
-        # A closing word („Oder?“ took 340 ms), the release of a final t close behind its word, and a take whose only
-        # sound is short all stay, whole in length; as they end in the middle of a sound, they fade out over 20 ms.
-        for name, kept in (("word", take(460, 340)), ("release", take(180, 40)),
-                           ("only", array("h", [0] * 300 + [1000] * 60))):
+        # A closing word („Oder?“ took 340 ms), the release of a final t behind its closure (60 ms at most in 2,855
+        # takes), a last syllable and a take whose only sound is short all stay, whole in length; as they end in the
+        # middle of a sound, they fade out over 20 ms.
+        for name, kept in (("word", take(460, 340)), ("release", take(60, 40)), ("syllable", take(180, 120)),
+                           ("only", array("h", [0] * 300 + [1000] * 60)), ("only, later", array("h", [0] * 100 + [1000] * 60))):
             with self.subTest(name=name):
                 result, removed = clean_end(kept, rate)
                 self.assertEqual((len(result), removed), (len(kept), 0))
@@ -89,6 +90,28 @@ class SilenceTests(unittest.TestCase):
         # What ends in silence, a short sound before it included, stays as recorded.
         for quiet in (take(460, 0), take(460, 40, rest=60), array("h", [0] * 400), array("h")):
             self.assertEqual(clean_end(quiet, rate), (quiet, 0))
+
+    def test_a_very_short_sound_close_behind_the_last_word_is_a_stray_one_too(self):
+        """2026-12-30: 19:15 into „Das Gedächtnis der Firma“ 4 a take ended 180 ms after „… war schlecht.“ on 40 ms of
+        the next voice's first word, just under the silence the first rule waits for; in episode 5 it was 70 ms."""
+        from array import array
+        from podcast_automate.audio import clean_end
+        rate = 1000
+
+        def take(silence, sound, rest=0):
+            return array("h", [8000] * 700 + [0] * silence + [5000] * sound + [0] * rest)
+        for silence, sound, kept in ((195, 35, 155), (180, 40, 140), (180, 70, 140), (80, 60, 40), (70, 10, 35)):
+            with self.subTest(silence=silence, sound=sound):
+                result, removed = clean_end(take(silence, sound), rate)
+                # The windows of 10 ms are counted from the end, so an edge may lie up to 5 ms off.
+                self.assertEqual(len(result) + removed, 700 + silence + sound)
+                self.assertAlmostEqual(len(result), 700 + kept, delta=5)
+                self.assertEqual(result, take(len(result) - 700, 0))
+        stereo = array("h", [value for sample in take(180, 40) for value in (sample, sample)])
+        self.assertEqual(clean_end(stereo, rate, channels=2)[1], 80)
+        # One that comes to its end before the file does stays as recorded.
+        whole = take(180, 40, rest=60)
+        self.assertEqual(clean_end(whole, rate), (whole, 0))
 
     def test_a_breath_that_breaks_off_after_the_last_word_goes_with_the_sound_behind_it(self):
         """2026-12-29: 12:07 into „Vom Transformer bis heute“ 1 a take went on after „Aber so was von!“ with 60 ms of
